@@ -1,0 +1,16 @@
+# Runtime data, databases & logs
+data/
+logs/
+emojis/
+venv/
+__pycache__/
+*.py[cod]
+*.db
+*.db-shm
+*.db-wal
+*.log
+*.bak*
+
+# Secrets & local env
+.env
+.env.*

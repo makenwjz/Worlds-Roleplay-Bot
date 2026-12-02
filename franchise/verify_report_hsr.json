@@ -1,0 +1,96 @@
+{
+  "generated_at": "2026-08-21 18:28:46",
+  "franchise": "hsr",
+  "official_total": 85,
+  "distilled_total": 89,
+  "verified_on_official": 85,
+  "not_on_official": [
+    "归寂",
+    "未抵",
+    "我见",
+    "斯科特"
+  ],
+  "official_gaps": [],
+  "samples": {
+    "万敌": {
+      "element": "",
+      "cv_cn": "",
+      "cv_jp": "",
+      "desc": "",
+      "voices": 0,
+      "iInfoId": "1404"
+    },
+    "刻律德菈": {
+      "element": "",
+      "cv_cn": "",
+      "cv_jp": "",
+      "desc": "",
+      "voices": 0,
+      "iInfoId": "1412"
+    },
+    "昔涟": {
+      "element": "",
+      "cv_cn": "",
+      "cv_jp": "",
+      "desc": "",
+      "voices": 0,
+      "iInfoId": "1415"
+    },
+    "海瑟音": {
+      "element": "",
+      "cv_cn": "",
+      "cv_jp": "",
+      "desc": "",
+      "voices": 0,
+      "iInfoId": "1410"
+    },
+    "白厄": {
+      "element": "",
+      "cv_cn": "",
+      "cv_jp": "",
+      "desc": "",
+      "voices": 0,
+      "iInfoId": "1408"
+    },
+    "缇宝": {
+      "element": "",
+      "cv_cn": "",
+      "cv_jp": "",
+      "desc": "",
+      "voices": 0,
+      "iInfoId": "1403"
+    },
+    "赛飞儿": {
+      "element": "",
+      "cv_cn": "",
+      "cv_jp": "",
+      "desc": "",
+      "voices": 0,
+      "iInfoId": "1406"
+    },
+    "遐蝶": {
+      "element": "",
+      "cv_cn": "",
+      "cv_jp": "",
+      "desc": "",
+      "voices": 0,
+      "iInfoId": "1407"
+    },
+    "那刻夏": {
+      "element": "",
+      "cv_cn": "",
+      "cv_jp": "",
+      "desc": "",
+      "voices": 0,
+      "iInfoId": "1405"
+    },
+    "长夜月": {
+      "element": "",
+      "cv_cn": "",
+      "cv_jp": "",
+      "desc": "",
+      "voices": 0,
+      "iInfoId": "1413"
+    }
+  }
+}

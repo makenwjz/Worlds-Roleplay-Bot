@@ -1,0 +1,98 @@
+{
+  "generated_at": "2026-08-21 18:28:46",
+  "franchise": "zzz",
+  "official_total": 60,
+  "distilled_total": 66,
+  "verified_on_official": 60,
+  "not_on_official": [
+    "普罗米娅",
+    "铃",
+    "哲",
+    "伊埃斯",
+    "叶释渊",
+    "伊瑟尔德"
+  ],
+  "official_gaps": [],
+  "samples": {
+    "安比": {
+      "element": "",
+      "cv_cn": "",
+      "cv_jp": "",
+      "desc": "",
+      "voices": 0,
+      "iInfoId": "102162"
+    },
+    "妮可": {
+      "element": "",
+      "cv_cn": "",
+      "cv_jp": "",
+      "desc": "",
+      "voices": 0,
+      "iInfoId": "102169"
+    },
+    "莱卡恩": {
+      "element": "",
+      "cv_cn": "",
+      "cv_jp": "",
+      "desc": "",
+      "voices": 0,
+      "iInfoId": "102520"
+    },
+    "朱鸢": {
+      "element": "",
+      "cv_cn": "",
+      "cv_jp": "",
+      "desc": "",
+      "voices": 0,
+      "iInfoId": "122875"
+    },
+    "青衣": {
+      "element": "",
+      "cv_cn": "",
+      "cv_jp": "",
+      "desc": "",
+      "voices": 0,
+      "iInfoId": "124640"
+    },
+    "苍角": {
+      "element": "",
+      "cv_cn": "",
+      "cv_jp": "",
+      "desc": "",
+      "voices": 0,
+      "iInfoId": "103261"
+    },
+    "「扳机」": {
+      "element": "",
+      "cv_cn": "",
+      "cv_jp": "",
+      "desc": "",
+      "voices": 0,
+      "iInfoId": "129599"
+    },
+    "「席德」": {
+      "element": "",
+      "cv_cn": "",
+      "cv_jp": "",
+      "desc": "",
+      "voices": 0,
+      "iInfoId": "157717"
+    },
+    "奥菲丝&「鬼火」": {
+      "element": "",
+      "cv_cn": "",
+      "cv_jp": "",
+      "desc": "",
+      "voices": 0,
+      "iInfoId": "157719"
+    },
+    "耀嘉音": {
+      "element": "",
+      "cv_cn": "",
+      "cv_jp": "",
+      "desc": "",
+      "voices": 0,
+      "iInfoId": "127386"
+    }
+  }
+}

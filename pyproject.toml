@@ -1,0 +1,8 @@
+[tool.nonebot]
+plugin_dirs = ["plugins"]
+
+[project]
+name = "qq-roleplay-bot"
+version = "1.0.0"
+description = "QQ 角色扮演机器人 — 支持 API 接入与网页人设管理"
+requires-python = ">=3.10"
