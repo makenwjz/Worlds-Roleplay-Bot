@@ -20,7 +20,7 @@ nonebot.init()
 import logging as _logging
 
 for _name in ("huimou", "huimou.lore_v2", "huimou.agent", "huimou.tools",
-              "huimou.evidence", "lore_v2", "agent"):
+              "huimou.evidence", "lore_v2", "agent", "demiurge", "fairy"):
     _lg = _logging.getLogger(_name)
     _lg.setLevel(_logging.INFO)
     if not _lg.handlers:

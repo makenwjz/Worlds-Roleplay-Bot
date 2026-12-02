@@ -339,13 +339,39 @@ async def get_persona(pid: int) -> dict | None:
 
 
 async def get_persona_by_name(name: str) -> dict | None:
+    q = (name or "").strip()
+    if not q:
+        return None
     async with _connect() as db:
         db.row_factory = aiosqlite.Row
+        # 1) 支持 "库名 角色名" 或 "库名/角色名" 精确区分同名角色（如：崩坏3 希儿）
+        for sep in ("/", " "):
+            if sep in q:
+                lib_part, char_part = q.split(sep, 1)
+                lib_part, char_part = lib_part.strip(), char_part.strip()
+                if lib_part and char_part:
+                    cur = await db.execute(
+                        "SELECT * FROM personas WHERE name = ? COLLATE NOCASE AND library LIKE ?",
+                        (char_part, f"%{lib_part}%"),
+                    )
+                    row = await cur.fetchone()
+                    if row:
+                        return dict(row)
+        # 2) 精确匹配角色名
         cur = await db.execute(
-            "SELECT * FROM personas WHERE name = ? COLLATE NOCASE", (name,)
+            "SELECT * FROM personas WHERE name = ? COLLATE NOCASE ORDER BY id ASC", (q,)
         )
         row = await cur.fetchone()
-        return dict(row) if row else None
+        if row:
+            return dict(row)
+        # 3) 匹配别名（nickname 字段，支持逗号/斜杠分隔）
+        cur = await db.execute("SELECT * FROM personas WHERE TRIM(COALESCE(nickname, '')) != ''")
+        ql = q.lower()
+        for r in await cur.fetchall():
+            aliases = [a.strip().lower() for a in r["nickname"].replace("，", ",").replace("/", ",").split(",") if a.strip()]
+            if ql in aliases:
+                return dict(r)
+        return None
 
 
 async def list_personas(active_only: bool = False, library: str | None = None) -> list[dict]:

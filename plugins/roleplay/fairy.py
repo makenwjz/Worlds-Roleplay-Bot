@@ -332,7 +332,7 @@ async def _answer(matcher, event: MessageEvent, sid: str, sender: str, question:
         try:
             text = longform.strip_inline_sources(text)
             text = longform.drop_model_sources(text)
-            _src = longform.render_sources(corpus_docs + ak_docs + local_docs)
+            _src = longform.render_sources(corpus_docs + ak_docs)
             if _src:
                 text = text.rstrip() + "\n" + _src
         except Exception as e:
@@ -340,7 +340,7 @@ async def _answer(matcher, event: MessageEvent, sid: str, sender: str, question:
     if not text:
         await matcher.finish("本地档案里没有查到可用的资料。可以换个说法再问我一次。")
 
-    if len(text) > 2200:
+    if len(text) > 900:
         img_scale = 1
 
     # ── 出图 ──

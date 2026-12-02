@@ -1115,7 +1115,7 @@ async def _answer(sender_matcher, event: MessageEvent, session_id: str, sender: 
     quote_lines = max(3, int(await _num("huimou_quote_lines", "14")))
     img_scale = max(1, min(3, int(await _num("huimou_image_scale", "2"))))
     # 现在正文动不动两三千字，2 倍缩放的图会高到 8000px+，QQ 会压得糊成一团
-    if len(text) > 2200:
+    if len(text) > 900:
         img_scale = 1
     image_sent = False
     all_docs = corpus_docs + ak_docs
