@@ -240,6 +240,13 @@ def looks_like_answer(text: str) -> bool:
         return False
     # 2026-11-24 修：原来用 [\s\W_] 计数，汉字属于 \w，
     #   配上 40 的阈值会把 50~60 字的中文短答案误判。
+    # 拦截模型在最后一轮吐出的英文/中文检索计划自语（如 "Let me search more specific..."）
+    if re.search(r"\b(let me|let's|i will|i need to|i should)\s+(search|check|read|look|find|query)\b", t, flags=re.I):
+        cjk_n = len(re.findall(r"[\u4e00-\u9fa5]", t))
+        if cjk_n < 120:
+            return False
+    if len(t) < 200 and re.search(r"^(让我|我来|接下来|先去|再搜|继续搜|需要再查)", t):
+        return False
     meat = re.sub(r"[^\u4e00-\u9fa5A-Za-z0-9]", "", t)
     if len(meat) < 30:
         return False
@@ -507,8 +514,13 @@ async def run(question: str, session_id: str = "",
         # 然后被 timeout 打断、留下半截输出。
         last_turn = (turn >= max_turns) or (left < 15)
         tools_now = [] if last_turn else agent_tools.TOOL_SCHEMAS
-        if last_turn and turn < max_turns:
-            res.trace.append(f"第{turn}轮：剩余 {left:.0f}s，摘掉工具强制作答")
+        if last_turn:
+            if turn < max_turns:
+                res.trace.append(f"第{turn}轮：剩余 {left:.0f}s，摘掉工具强制作答")
+            messages.append({
+                "role": "user",
+                "content": "工具查证阶段已结束，本轮不再提供工具。请立刻基于已读到的全部证据，直接用中文输出结构完整、有理有据的最终回答，不要输出任何搜索计划或思考过程。",
+            })
 
         try:
             data = await _post(messages, tools_now,
