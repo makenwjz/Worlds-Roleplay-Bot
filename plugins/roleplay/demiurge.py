@@ -413,9 +413,9 @@ async def _answer(matcher, event: MessageEvent, sid: str, sender: str, question:
     if not text:
         await matcher.finish("智库里没有查到可用的资料。可以换个说法再问我一次。")
 
-    if len(text) > 2200:
+    if len(text) > 3500:
         img_scale = 1.0
-    elif len(text) > 900:
+    elif len(text) > 1200:
         img_scale = min(float(img_scale), 1.5)
 
     # ── 出图（不出原文块；牌面只放问题 + 正文）──

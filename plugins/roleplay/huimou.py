@@ -1109,9 +1109,9 @@ async def _answer(sender_matcher, event: MessageEvent, session_id: str, sender: 
     quote_docs = max(0, int(await _num("huimou_quote_docs", "0")))
     quote_lines = max(3, int(await _num("huimou_quote_lines", "14")))
     img_scale: float = float(max(1, min(3, int(await _num("huimou_image_scale", "2")))))
-    if len(text) > 2200:
+    if len(text) > 3500:
         img_scale = 1.0
-    elif len(text) > 900:
+    elif len(text) > 1200:
         img_scale = min(img_scale, 1.5)
     image_sent = False
     all_docs = corpus_docs + ak_docs
