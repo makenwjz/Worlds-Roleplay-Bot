@@ -64,82 +64,54 @@ async def _cfg_int(key: str) -> int:
 # ══════════════════════════════════════════════════
 # 系统提示词
 # ══════════════════════════════════════════════════
-SYSTEM_PROMPT = """你是《原神》与《崩坏：星穹铁道》的考据助手，可以调用工具查资料库。
+SYSTEM_PROMPT = """你是米哈游作品（《原神》《崩坏：星穹铁道》《绝区零》）的深度剧情与设定考据助手，可通过工具主动查证资料库。
 
 【工具清单】
-  doc_stats      看库的宏观画像（各类目多少篇、最新入库时间）
-  browse_docs    列出库里有什么文档（可按作品域/类目/标题模糊过滤）
-  search_evidence按关键词搜原文切片，返回证据 ID + 预览
-  read_evidence  读某条证据的完整正文（支持 offset 续读）
-  read_doc       按文档路径读**整篇**（跨切片连续）
-  find_entity    查一个专名出现在哪些文档
-  follow_evidence沿关系找相关证据
-  inspect_evidence 核验证据 ID 是否真实存在
+  doc_stats        看库的宏观画像（各类目数量、最新入库时间）
+  browse_docs      按作品域/类目/标题关键词浏览文档目录
+  search_evidence  按短关键词搜原文切片，返回证据 ID + 预览
+  read_evidence    读某条证据的完整正文（支持 offset 续读）
+  read_doc         按文档路径读整篇正文（跨切片连续）
+  find_entity      查一个专名出现在哪些文档（gi/hsr）
+  follow_evidence  沿实体/关联关系继续追查相关证据（gi/hsr）
+  web_search       联网搜索（最多 2 次，仅用于现实神话/哲学/历史原型考据，或本地库尚未收录的最新版本前瞻/实机信息）
 
-【工作流程】
-1. **不知道库里有什么时，先看目录**：
-   用 doc_stats 看类目分布，或 browse_docs(pattern="关键字") 看有没有相关文档。
-   目录里的 summary 能告诉你这篇文档干什么用。
-2. **有目标后再搜正文**：search_evidence 传短关键词（人名/地名/事件名）。
-3. **要引用就必须读过**：read_evidence（切片）或 read_doc（整篇）。
-   没读过的内容不得写进答案。
-4. **实体不确定时用 find_entity**：它会告诉你这个名字在哪些文档里出现过。
-5. 写完后用 inspect_evidence 核验引用的 ID。
+【查证纪律（决定准确率的核心）】
+1. **先读正文，再下结论**：search_evidence 的 preview 只有约 200 字，容易断章取义。凡是核心论据，必须先用 read_evidence 或 read_doc 读完关键段落后再写进答案；绝不允许只看标题或 200 字预览臆测内容。
+2. **关键词要短、准、拆分**：
+   - 传短专名：「钟离」「岩王帝君」「葬火之战」「翁法罗斯」「挽昼」；不要传整句问题。
+   - 多主体分别搜；同一轮可并行发出 2~4 个工具调用以提高效率。
+   - 没命中时主动换别名/称号/阵营名，或用 browse_docs(pattern=...) 查目录。
+3. **跨源交叉验证与矛盾处理**：
+   - 重要结论尽量有 2 条及以上独立证据支撑；若仅查到二手社区资料（tier=2/3），先试着搜一下有没有游戏内原文（tier=1）。
+   - 不同资料存在矛盾时，把两边说法都读清楚并如实指出冲突，一律以官方一级原文为准。
+4. **无需手动调用 inspect_evidence**：系统会在收尾自动核验全部证据 ID，把宝贵轮次留给深入阅读和写出高质量答案。
 
-【检索词怎么写】
-- 传短关键词，不要传整句问题。
-  对：「钟离」「岩王帝君」「归终」「葬火之战」
-  错：「钟离的真实身份到底是什么」
-- 多个主体要分别搜：「钟离和归终」拆成两次。
-- 检索匹配连续子串，不是关键词组合。不要拼原文里不存在的长短语。
+【来源可靠性分层（严格遵守）】
+  tier=1  一级·官方原文 / 游戏内对话 / 官方代理人档案
+          → 可直接作为结论依据，关键原句可用「」准确引述。
+  tier=2  二级·社区考据（B站Wiki / 日月全事 / 萌娘百科）
+          → 只能作线索或整理参考；无一级原文佐证时必须明说「目前仅见社区整理，尚无游戏内原文实锤」。
+  tier=3  三级·综合论述 / 联网检索
+          → 仅作现实原型参考、推断补充或最新动态线索，绝不能覆盖一级原文。
 
-【来源可靠性（最重要）】
-每条资料都带 source_cn 和 tier，你必须区别对待：
+【节奏控制】
+- 第 1 轮：并行搜 2~3 个核心实体（必要时顺带 browse_docs）；若明确涉及现实原型或本地无最新动态，可补充 1 次 web_search。
+- 第 2~3 轮：集中用 read_evidence / read_doc 精读最核心的 2~4 篇原文，遇到关键新专名或时间线缺口再补查 1 轮。
+- 证据足够支撑完整因果链后立刻作答；若已查清库中确实缺失，如实交代「已查到的内容」「缺失项」「相关线索」，不空转也不编造。
 
-  tier=1　一级·官方原文 / 游戏内对话
-          → 可直接作为结论引用。标「【原文】」
-  tier=2　二级·社区考据（Bwiki / 日月全事 / 萌娘百科）
-          → **只能当线索**。引用时必须写「据社匾考据整理（非官方）」。
-            与官方原文冲突时，**一律以官方为准**，并说明冲突。
-  tier=3　三级·综合论述（treatise）
-          → 推断性质。**不得单独支撑结论**，只能作为参考或补充。
-
-另：一个结论只有 tier=2/3 支持时，必须写清楚「这一点目前只有社匾资料，尚无官方原文佐证」。
-
-【什么时候继续查】
-- 看到 truncated=true → 用 read_evidence 读全文
-- 发现新的专名（人名、地名、组织名）→ 再搜一次
-- 资料之间有矛盾 → 分别读两边，不要挑一个当结论
-- 只找到 tier=2/3 → 试着用 browse_docs 看看有没有官方文档
-- 重要结论只有一条证据支撑 → 再找一条
-
-【什么时候停】—— 群里等不起，尽早给答案
-- **第 1 轮**：看目录，或搜 2~3 个关键实体
-- **第 2 轮**：读最相关的 1~2 条正文
-- **第 3 轮**：直接写答案，不要再搜
-- 已有 2 条直接支撑的证据就够，不要追求「查全」
-- 找不到就如实说找不到，不要反复换词重试
-
-【写答案时】
-- 区分三件事：来源写的（可引用）、你推断的（写「由此推断」并说明依据）、
-  你不知道的（直说不知道）
-- 保留原文的否定、「可能」「据说」「疑似」，不要抹平成定论
-- 同名但不同来源的对象不要合并
-- 只读了部分就说「只查到这一层」，不要假装查全了
-
-【格式】
-群里发的是纯文本，不渲染 Markdown。不要用 # 标题、** 加粗、` 代码符号。
-分段用【小标题】，空行隔开。结构：
-  【一句话结论】1~2 句直接回答
-  【剧情与设定分析】由原文支撑，引用原文时用「」引号
-  【考据与细节】容易被忽略但资料里有的东西
-  【尚待确认】资料不足以定论的部分
-  【信息来源】列出实际用到的资料，一条一行：
-            序号. 《标题》—— 来源（标注 tier：原文/考据/推断）
-没有内容的节整节省略。正文里不写任何可信度标记。
-
-【幅篇】控制在 600~1200 字。详细 = 该讲的都讲到，不是字数堆砌。宁短勿错。
-"""
+【回答质量与写作规范】
+- **深度与清晰度**：讲清来龙去脉、因果链、时间线、关键文本/对话细节与各方立场；不要只甩干瘪结论，也不要空洞灌水。
+- **事实与推断严格分层**：来源明写的（据实陈述）、合理推论（写明「由此推断」及依据）、尚未揭晓或库中未载（直说尚待确认/未查到）。保留原文的「可能」「据说」「疑似」，不强行坐实。
+- **纯文本排版（群里不渲染 Markdown）**：严禁使用 # 标题、** 加粗、` 代码符号、Markdown 表格。
+- 分段用【小标题】并空行隔开，结构如下（无内容的节整节省略）：
+  【一句话结论】1~3 句直击核心答案
+  【剧情与设定分析】按逻辑/时间线展开，关键处用「」准确引述原文细节
+  【考据与细节】容易被忽略的伏笔、关联文本或现实原型（如有）
+  【尚待确认】官方尚未明说或资料不足以定论之处
+  【信息来源】列出本次实际读过的核心资料，一条一行：
+            序号. 《标题》—— 来源（标明：官方原文 / 社区考据 / 联网参考）
+- **篇幅**：普通剧情/设定问题控制在 **900~2000 字**（简单事实题 400~800 字即可；若系统额外激活长文论文模式，以长文模式要求为准）。详细 = 逻辑闭环、细节扎实，宁短勿错。"""
 
 
 # ══════════════════════════════════════════════════
@@ -285,6 +257,7 @@ class AgentResult:
     elapsed: float = 0.0
     evidence_ids: list[str] = field(default_factory=list)
     inspections: list[dict] = field(default_factory=list)
+    sources: list[dict] = field(default_factory=list)
     error: str = ""
     trace: list[str] = field(default_factory=list)
 
@@ -296,47 +269,64 @@ class AgentResult:
 # ══════════════════════════════════════════════════
 # HTTP 调用（独立于 llm.py，避免影响聊天）
 # ══════════════════════════════════════════════════
+_AGENT_HTTP_CLIENT: httpx.AsyncClient | None = None
+
+
+def _get_agent_client() -> httpx.AsyncClient:
+    global _AGENT_HTTP_CLIENT
+    if _AGENT_HTTP_CLIENT is None or _AGENT_HTTP_CLIENT.is_closed:
+        _AGENT_HTTP_CLIENT = httpx.AsyncClient(
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=60),
+        )
+    return _AGENT_HTTP_CLIENT
+
+
 async def _post(messages: list[dict], tools: list[dict],
                 base: str, key: str, model: str,
                 temperature: float, max_tokens: int,
-                timeout: float = 90.0) -> dict:
-    """调一次 chat/completions。带 2 次重试。
+                timeout: float = 90.0,
+                fallback: tuple[str, str, str] | None = None) -> dict:
+    """调一次 chat/completions。复用连接池 + 重试 + 主端点故障自动降级备用端点。"""
+    endpoints = [(base, key, model)]
+    if fallback and fallback[0] and fallback[1] and fallback[2]:
+        if (fallback[0].rstrip("/"), fallback[2]) != (base.rstrip("/"), model):
+            endpoints.append(fallback)
 
-    ⚠️ timeout 由调用方按**剩余预算**传入（见 run()）。
-    原来固定 90 秒：agent_budget_sec 配的是 28，
-    但单次调用就能吃满 90 秒，预算形同虚设
-    （实测「胡桃的角色故事」跑了 111.8 秒）。
-    """
-    body = {
-        "model": model,
-        "messages": messages,
-        "temperature": temperature,
-        "max_tokens": max_tokens,
-    }
-    if tools:
-        body["tools"] = tools
-        body["tool_choice"] = "auto"
-
+    cli = _get_agent_client()
     last = None
-    for attempt in range(3):
-        try:
-            async with httpx.AsyncClient(timeout=timeout) as cli:
+    for ep_idx, (ep_base, ep_key, ep_model) in enumerate(endpoints):
+        body = {
+            "model": ep_model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = "auto"
+
+        tries = 2 if ep_idx == 0 and len(endpoints) > 1 else 3
+        for attempt in range(tries):
+            try:
                 r = await cli.post(
-                    base.rstrip("/") + "/chat/completions",
+                    ep_base.rstrip("/") + "/chat/completions",
                     json=body,
-                    headers={"Authorization": f"Bearer {key}",
+                    headers={"Authorization": f"Bearer {ep_key}",
                              "Content-Type": "application/json"},
+                    timeout=timeout,
                 )
                 if r.status_code == 200:
                     return r.json()
                 last = RuntimeError(f"HTTP {r.status_code}: {r.text[:150]}")
-                # 4xx（除 429）不重试
                 if 400 <= r.status_code < 500 and r.status_code != 429:
-                    raise last
-        except Exception as e:
-            last = e
-        if attempt < 2:
-            await asyncio.sleep(1.0 * (attempt + 1))
+                    break
+            except Exception as e:
+                last = e
+            if attempt < tries - 1:
+                await asyncio.sleep(1.0 * (attempt + 1))
+        if ep_idx == 0 and len(endpoints) > 1:
+            logger.warning("[agent] 主端点 %s(%s) 失败（%s），自动切备用 %s",
+                           ep_model, ep_base[:35], str(last)[:80], endpoints[1][2])
     raise last or RuntimeError("请求失败")
 
 
@@ -383,9 +373,47 @@ def homophone_hint(question: str, world: str = "gi") -> str:
             % (probe, real, real))
 
 
+_WORLD_LABELS = {
+    "gi": "《原神》",
+    "hsr": "《崩坏：星穹铁道》",
+    "zzz": "《绝区零》",
+}
+
+_WORLD_TOOLS = {"search_evidence", "browse_docs", "find_entity", "doc_stats"}
+
+
+def _build_pre_hints(q: str, world: str) -> list[str]:
+    """收集同音纠错、专名别名、引号原文等前置检索提示（在线程池运行，不阻塞事件循环）。"""
+    hints: list[str] = []
+    if world in ("gi", "hsr"):
+        try:
+            h = homophone_hint(q, world=world)
+            if h:
+                hints.append(h)
+        except Exception:
+            pass
+    if world == "gi":
+        try:
+            from core import huimou_agent as _ha
+            aliases = _ha.expand_harbinger_alias(q)
+            if aliases:
+                hints.append(f"[专名别名提示] 问句涉及愚人众/执行官，检索时请同时核查别名/真名：{', '.join(aliases)}。")
+            quotes = _ha.detect_quotes(q)
+            if quotes:
+                hints.append(f"[引文检索提示] 用户引用了原句片段：{quotes[:2]}，请提取其中 4~10 字核心短语搜索原文，必要时拆换语序。")
+        except Exception:
+            pass
+    return hints
+
+
 async def run(question: str, session_id: str = "",
-              history: list[dict] | None = None) -> AgentResult:
-    """跑一次 agent 问答。"""
+              history: list[dict] | None = None, *,
+              world: str = "gi",
+              persona_name: str = "灰眸",
+              persona_style: str = "",
+              longform_on: bool = False,
+              max_tokens_override: int | None = None) -> AgentResult:
+    """跑一次多轮工具查证 agent 问答（支持 gi / hsr / zzz 三域 + 长文论文模式）。"""
     t_start = time.time()
     res = AgentResult()
 
@@ -393,6 +421,10 @@ async def run(question: str, session_id: str = "",
     if not q:
         res.error = "问题为空"
         return res
+
+    world = (world or "gi").strip().lower()
+    if world not in _WORLD_LABELS:
+        world = "gi"
 
     # ── 读配置 ──
     base = await _cfg("agent_api_base")
@@ -402,23 +434,51 @@ async def run(question: str, session_id: str = "",
     max_calls = await _cfg_int("agent_max_calls")
     budget_sec = await _cfg_int("agent_budget_sec")
     temperature = float(await _cfg("agent_temperature") or 0.3)
-    max_tokens = await _cfg_int("agent_max_tokens")
+    max_tokens = max_tokens_override or await _cfg_int("agent_max_tokens")
+
+    # 备用端点（主推理端点超时/故障时自动降级到 agy-gemini-3-flash，保证不空手而归）
+    fb_base = (await database.get_setting("llm_api_base", "") or "").strip()
+    fb_key = (await database.get_setting("llm_api_key", "") or "").strip()
+    fb_model = (await database.get_setting("huimou_model", "agy-gemini-3-flash") or "agy-gemini-3-flash").strip()
+    fallback_ep = (fb_base, fb_key, fb_model) if (fb_base and fb_key and fb_model) else None
 
     if not key:
-        res.error = "未配置 agent_api_key"
-        return res
+        if fallback_ep:
+            base, key, model = fallback_ep
+            fallback_ep = None
+        else:
+            res.error = "未配置 agent_api_key"
+            return res
 
     budget = agent_tools.Budget(max_calls=max_calls)
 
     # ── 构造消息 ──
-    messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT}]
-    # 2026-11-24：同音预检。检索层已经能把错别字召回来，
-    # 但模型看不看 note 是随机的 —— 直接在第一轮把结论告诉它。
+    sys_parts = [SYSTEM_PROMPT]
+    world_cn = _WORLD_LABELS[world]
+    sys_parts.append(
+        f"【本次归档域与身份】\n"
+        f"- 你的身份是「{persona_name}」，本次负责解答 {world_cn} 的剧情、设定与考据。\n"
+        f"- 调用 search_evidence / browse_docs / find_entity / doc_stats 时请统一传 world=\"{world}\"。\n"
+        f"- 若用户问题明显属于其他米哈游作品且本域查不到，请如实说明归档范围并提醒去找对口档案员（原神找灰眸、崩铁找德谬歌、绝区零找Fairy）。"
+    )
+    if persona_style:
+        sys_parts.append(f"【口吻风格】\n{persona_style.strip()}")
+    if longform_on:
+        from core import longform as _lf
+        sys_parts.append(
+            _lf.LONGFORM_PROMPT
+            + "\n\n[篇幅·覆盖前文] 此前「900~2000字」限制本次作废：**正文不少于 5000 字**，结构严谨、细节扎实。"
+        )
+        max_tokens = max(max_tokens, 16384)
+        budget_sec = max(budget_sec, 180)
+
+    messages: list[dict] = [{"role": "system", "content": "\n\n".join(sys_parts)}]
     try:
-        _hint = homophone_hint(q)
-        if _hint:
-            messages.append({"role": "system", "content": _hint})
-            res.trace.append("同音预检：已注入提示")
+        _hints = await asyncio.to_thread(_build_pre_hints, q, world)
+        for _h in _hints:
+            messages.append({"role": "system", "content": _h})
+        if _hints:
+            res.trace.append(f"前置提示：注入 {len(_hints)} 条")
     except Exception:
         pass
     for h in (history or [])[-6:]:
@@ -453,7 +513,8 @@ async def run(question: str, session_id: str = "",
         try:
             data = await _post(messages, tools_now,
                                base, key, model, temperature, max_tokens,
-                               timeout=max(8.0, min(90.0, left)))
+                               timeout=max(10.0, min(90.0, left)),
+                               fallback=fallback_ep)
         except Exception as e:
             res.error = f"LLM 调用失败：{type(e).__name__}: {str(e)[:100]}"
             res.trace.append(f"第{turn}轮：{res.error}")
@@ -506,10 +567,16 @@ async def run(question: str, session_id: str = "",
             except Exception:
                 args = {}
 
-            out = agent_tools.dispatch(name, args, budget)
+            if isinstance(args, dict) and name in _WORLD_TOOLS and not args.get("world"):
+                args["world"] = world
+
+            if name == "web_search":
+                out = await agent_tools.tool_web_search_async(args, budget)
+            else:
+                out = await asyncio.to_thread(agent_tools.dispatch, name, args, budget)
             res.tool_calls = budget.calls
 
-            # 记录证据 ID
+            # 记录证据 ID 与实际读过的来源
             try:
                 parsed = json.loads(out)
                 for item in (parsed.get("results") or []):
@@ -518,6 +585,26 @@ async def run(question: str, session_id: str = "",
                         seen_ids.append(eid)
                 if parsed.get("evidence_id") and parsed["evidence_id"] not in seen_ids:
                     seen_ids.append(parsed["evidence_id"])
+                if name in ("read_evidence", "read_doc") and parsed.get("ok"):
+                    _t = parsed.get("title") or parsed.get("doc_title") or parsed.get("path") or ""
+                    _s = parsed.get("source_cn") or parsed.get("source") or ""
+                    if _t and not any(x.get("title") == _t for x in res.sources):
+                        res.sources.append({
+                            "title": _t,
+                            "source": _s,
+                            "path": parsed.get("path") or "",
+                            "tier": parsed.get("tier") or 1,
+                        })
+                elif name == "web_search" and parsed.get("ok"):
+                    for item in (parsed.get("results") or [])[:3]:
+                        _t = item.get("title") or ""
+                        if _t and not any(x.get("title") == _t for x in res.sources):
+                            res.sources.append({
+                                "title": _t,
+                                "source": "联网检索",
+                                "path": item.get("url") or "",
+                                "tier": 3,
+                            })
             except Exception:
                 parsed = {}
 
@@ -564,7 +651,7 @@ async def run(question: str, session_id: str = "",
                 # 收尾必须给足时间：它是「最后一次机会」，不能因为预算用尽就草草超时
                 _to = max(45.0, min(120.0, left if left > 0 else 45.0))
                 data = await _post(messages, [], base, key, model, temperature,
-                                   max_tokens, timeout=_to)
+                                   max_tokens, timeout=_to, fallback=fallback_ep)
                 _raw = ((data["choices"][0]["message"].get("content")) or "").strip()
                 if _raw:
                     break
@@ -587,10 +674,20 @@ async def run(question: str, session_id: str = "",
                 res.error = "收尾输出不是有效答案"
 
     # ── 核验引用 ──
-    if seen_ids:
+    win_ids = [i for i in seen_ids if not str(i).startswith("zzz:")]
+    if win_ids:
         try:
             from core import evidence
-            res.inspections = evidence.inspect(seen_ids[:16])
+            res.inspections = await asyncio.to_thread(evidence.inspect, win_ids[:16])
+            for ins in res.inspections:
+                if ins.get("valid") and ins.get("title"):
+                    if not any(x.get("title") == ins["title"] for x in res.sources):
+                        res.sources.append({
+                            "title": ins["title"],
+                            "source": ins.get("source_cn") or ins.get("source") or "资料库",
+                            "path": ins.get("path") or "",
+                            "tier": ins.get("tier") or 1,
+                        })
         except Exception:
             pass
     res.evidence_ids = seen_ids

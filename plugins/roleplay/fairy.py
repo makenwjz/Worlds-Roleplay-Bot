@@ -267,72 +267,102 @@ async def _answer(matcher, event: MessageEvent, sid: str, sender: str, question:
     img_scale = max(1, min(3, int(await _num("fairy_image_scale", 2))))
     img_mode = (await _txt("fairy_image_mode", await _txt("huimou_image_mode", "always"))).lower()
 
-    # ── 规划 ──
-    world = "zzz"
-    keywords: list[str] = []
-    try:
-        world, keywords = await huimou.plan(
-            question, sender, lite_model,
-            system=PLAN_SYSTEM_FAIRY, schema=PLAN_SCHEMA_FAIRY,
-            example=PLAN_EXAMPLE_FAIRY)
-    except Exception as e:
-        logger.debug("[Fairy] planner 失败（忽略）：%s", e)
-
-    logger.info("[Fairy] %s 问=%r 判域=%s 关键词=%s", sid, question[:40], world, keywords)
-
-    # planner 没给词时，用本地库的实体兜底（绝区零没有 entity 表，改成直接试搜）
-    if not keywords:
-        keywords = _fallback_keywords(question)
-        if keywords:
-            logger.info("[Fairy] %s 兜底关键词=%s", sid, keywords)
-
-    # ── 检索 ──
-    corpus_docs = collect_local(keywords, max_docs, clip_chars, question=question) if keywords else []
-    if corpus_docs:
-        logger.info("[Fairy] %s 本地库命中 %d 篇", sid, len(corpus_docs))
-
-    # 判到别的游戏 → 明确拒绝，不要硬答
-    note = ""
-    if world in _WORLD_CN:
-        note = ("[注意] 本次问题被判为《%s》，不在 Fairy 的归档范围"
-                "（Fairy 只管《绝区零》）。请在回答里如实说明，"
-                "并建议对方去问对口的档案员（原神是「灰眸」，崩铁是「德谬歌」）。\n\n"
-                % _WORLD_CN[world])
-
-    # ── 联网：只给【现实原型】找现实侧落点 ──
-    web_txt = ""
-    if (await _txt("fairy_web_search", "true")).lower() == "true" and keywords:
-        try:
-            items = await websearch.search(" ".join(keywords[:2]) + " 绝区零", limit=4)
-            web_txt = websearch.format_for_evidence(items, " ".join(keywords[:2]))
-        except Exception as e:
-            logger.debug("[Fairy] 联网失败（忽略）：%s", e)
-
-    evidence = note + huimou.build_evidence(corpus_docs, [], upstream_ok=True) + web_txt
-
-    # ── 生成 ──
-    # ── 长文模式：考据/深度问答输出 5000 字以上论文体 ──
+    # ── 长文模式判定 ──
     longform_on = False
     try:
         _lf = (await database.get_setting("fairy_longform_enabled", "true") or "true").strip().lower()
         longform_on = (_lf == "true") and longform.should_longform(question)
     except Exception:
         longform_on = False
-    if longform_on:
-        suffix += longform.LONGFORM_PROMPT
-        suffix += ("\n\n[篇幅·覆盖前文]此前所有「不超过3000字」等要求作废："
-                   "**正文不少于 5000 字**。")
 
-    answer = await huimou.generate(question, sender, huimou._recent_history(sid), evidence,
-                                   main_model, temperature, OUTPUT_RULES,
-                                   persona=FAIRY_PERSONA, persona_name="Fairy",
-                       max_tokens=(16384 if longform_on else None))
+    # ── 优先走多轮工具查证 Agent 引擎（world="zzz"）──
+    _engine = (await _txt("fairy_engine", await _txt("huimou_engine", "agent"))).lower()
+    answer = ""
+    _agent_sources: list[dict] = []
+    corpus_docs: list[dict] = []
+    if _engine == "agent":
+        try:
+            from core import agent_loop
+            _ok, _why = await agent_loop.available()
+            if _ok:
+                logger.info("[Fairy] %s 问=%r engine=agent（world=zzz）", sid, question[:40])
+                _ar = await agent_loop.run(
+                    question, sid,
+                    history=huimou._recent_history(sid),
+                    world="zzz",
+                    persona_name="Fairy",
+                    persona_style="绳匠法厄同的 AI 助手与新艾利都信息处理终端：干净利落、条理清晰、精准可靠，偶带一丝机灵与体贴；不扮演游戏角色，不谄媚灌水。",
+                    longform_on=longform_on,
+                    max_tokens_override=(16384 if longform_on else None),
+                )
+                if _ar.ok:
+                    answer = _ar.answer
+                    _agent_sources = _ar.sources or []
+                    logger.info("[Fairy] agent：%d 轮 / %d 次工具 / %.1fs / 核验来源 %d 条",
+                                _ar.turns, _ar.tool_calls, _ar.elapsed, len(_agent_sources))
+                else:
+                    logger.warning("[Fairy] agent 失败（%s），降级 legacy 检索", _ar.error)
+            else:
+                logger.warning("[Fairy] agent 不可用（%s），降级 legacy 检索", _why)
+        except Exception as e:
+            logger.warning("[Fairy] agent 异常（%s），降级 legacy 检索", e)
+
+    # ── 兜底：legacy 规划 + 单轮检索 + 生成 ──
+    if not answer:
+        world = "zzz"
+        keywords: list[str] = []
+        try:
+            world, keywords = await huimou.plan(
+                question, sender, lite_model,
+                system=PLAN_SYSTEM_FAIRY, schema=PLAN_SCHEMA_FAIRY,
+                example=PLAN_EXAMPLE_FAIRY)
+        except Exception as e:
+            logger.debug("[Fairy] planner 失败（忽略）：%s", e)
+
+        logger.info("[Fairy] %s 问=%r 判域=%s 关键词=%s", sid, question[:40], world, keywords)
+        if not keywords:
+            keywords = _fallback_keywords(question)
+            if keywords:
+                logger.info("[Fairy] %s 兜底关键词=%s", sid, keywords)
+
+        corpus_docs = collect_local(keywords, max_docs, clip_chars, question=question) if keywords else []
+        if corpus_docs:
+            logger.info("[Fairy] %s 本地库命中 %d 篇", sid, len(corpus_docs))
+
+        note = ""
+        if world in _WORLD_CN:
+            note = ("[注意] 本次问题被判为《%s》，不在 Fairy 的归档范围"
+                    "（Fairy 只管《绝区零》）。请在回答里如实说明，"
+                    "并建议对方去问对口的档案员（原神是「灰眸」，崩铁是「德谬歌」）。\n\n"
+                    % _WORLD_CN[world])
+
+        web_txt = ""
+        if (await _txt("fairy_web_search", "true")).lower() == "true" and keywords:
+            try:
+                items = await websearch.search(" ".join(keywords[:2]) + " 绝区零", limit=4)
+                web_txt = websearch.format_for_evidence(items, " ".join(keywords[:2]))
+            except Exception as e:
+                logger.debug("[Fairy] 联网失败（忽略）：%s", e)
+
+        evidence = note + huimou.build_evidence(corpus_docs, [], upstream_ok=True) + web_txt
+
+        suffix = OUTPUT_RULES
+        if longform_on:
+            suffix += longform.LONGFORM_PROMPT
+            suffix += ("\n\n[篇幅·覆盖前文]此前所有「不超过3000字」等要求作废："
+                       "**正文不少于 5000 字**。")
+
+        answer = await huimou.generate(question, sender, huimou._recent_history(sid), evidence,
+                                       main_model, temperature, suffix,
+                                       persona=FAIRY_PERSONA, persona_name="Fairy",
+                                       max_tokens=(16384 if longform_on else None))
+
     text = huimou.clean_answer(answer)
     if longform_on and text:
         try:
             text = longform.strip_inline_sources(text)
             text = longform.drop_model_sources(text)
-            _src = longform.render_sources(corpus_docs + ak_docs)
+            _src = longform.render_sources(corpus_docs + _agent_sources)
             if _src:
                 text = text.rstrip() + "\n" + _src
         except Exception as e:
@@ -346,8 +376,9 @@ async def _answer(matcher, event: MessageEvent, sid: str, sender: str, question:
     # ── 出图 ──
     img_sent = False
     if img_mode in ("always", "auto"):
-        meta = "绝区零 · 资料 %d 篇（本地官方库）· %s" % (
-            len(corpus_docs), time.strftime("%Y-%m-%d %H:%M"))
+        _fsrc = "多轮查证" if _agent_sources else "本地官方库"
+        meta = "绝区零 · 资料 %d 篇（%s）· %s" % (
+            len(_agent_sources) or len(corpus_docs), _fsrc, time.strftime("%Y-%m-%d %H:%M"))
         async with huimou._RENDER_SEM:
             png = await huimou_render.render_png(question, text, [], meta=meta,
                                                  scale=img_scale, brand=BRAND, footer=FOOTER)

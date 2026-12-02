@@ -309,76 +309,103 @@ async def _answer(matcher, event: MessageEvent, sid: str, sender: str, question:
     img_mode = (await _txt("demiu_image_mode", "huimou_image_mode", "always")).lower()
     use_skill = (await _txt("demiu_skill_inject", "huimou_skill_inject", "true")).lower() == "true"
 
-    # ── 规划（只要关键词；域用来判断是否超出归档范围）──
-    world, keywords = await huimou.plan(question, sender, lite_model, system=PLAN_SYSTEM_DEMIU)
-    logger.info(f"[德谬歌] {sid} 问={question[:40]!r} 判域={world} 关键词={keywords}")
-    # 2026-11-24：删掉 huimou.expand_keywords 兜底（该函数已随拆词逻辑一并删除）。
-    # planner 给什么就用什么；没给就拿原问句查。
-    # 判域仍然以 planner 为准（gi/bh3 = 超出归档范围，会触发越界提示）。
-    if keywords:
-        logger.info(f"[德谬歌] {sid} 关键词={keywords}")
-
-    # ── 检索：本地库优先，没命中才回落智慧宫问问 ──
-    use_local = (await _txt("demiu_local_corpus", "huimou_local_corpus", "true")).lower() == "true"
-    clip_chars = max(800, int(await _num("demiu_local_chars", "", 4000)))
-    use_v2 = (await _txt("lore_v2_enabled", "", "false")).lower() in ("1", "true", "yes", "on")
-    if use_v2:
-        corpus_docs = collect_local_v2(keywords, max(6, max_docs), question=question) if use_local else []
-    else:
-        corpus_docs = collect_local(keywords, max_docs, clip_chars) if use_local else []
-    if corpus_docs:
-        ak_docs, upstream_ok = [], True
-        logger.info(f"[德谬歌] {sid} 本地库命中 {len(corpus_docs)} 篇，跳过上游")
-    else:
-        ak_docs, upstream_ok = await huimou.collect_akasha("hsr", keywords, max_docs, read_lines)
-
-    note = ""
-    if world in _WORLD_CN:
-        note = ("[注意] 本次问题被判为《%s》，不在德谬歌的归档范围"
-                "（德谬歌只管《崩坏：星穹铁道》）。请在回答里如实说明，"
-                "并建议对方去问对口的档案员。\n\n" % _WORLD_CN[world])
-
-    # ── 联网搜索：只用来给【现实原型】找现实侧的落点 ──
-    web_txt = ""
-    if (await _txt("demiu_web_search", "", "true")).lower() == "true" and keywords:
-        try:
-            items = await websearch.search(" ".join(keywords[:2]), limit=5)
-            web_txt = websearch.format_for_evidence(items, " ".join(keywords[:2]))
-        except Exception as e:
-            logger.debug("[德谬歌] 联网搜索失败（忽略）：%s", e)
-
-    evidence = (note + huimou.build_evidence(corpus_docs + ak_docs, [], upstream_ok=upstream_ok)
-                + web_txt)
-
-    suffix = OUTPUT_RULES
-    if use_skill:
-        sk = await akasha.skill("hsr", "search")
-        if sk:
-            suffix += "\n\n[崩坏：星穹铁道·查证规范摘要]\n" + sk[:1800]
-
-    # ── 生成 ──
-    # ── 长文模式：考据/深度问答输出 5000 字以上论文体 ──
+    # ── 长文模式判定 ──
     longform_on = False
     try:
         _lf = (await database.get_setting("demiu_longform_enabled", "true") or "true").strip().lower()
         longform_on = (_lf == "true") and longform.should_longform(question)
     except Exception:
         longform_on = False
-    if longform_on:
-        suffix += longform.LONGFORM_PROMPT
-        suffix += ("\n\n[篇幅·覆盖前文]此前所有「不超过3000字」等要求作废："
-                   "**正文不少于 5000 字**。")
 
-    answer = await huimou.generate(question, sender, huimou._recent_history(sid), evidence,
-                                   main_model, temperature, suffix,
-                                   persona=DEMIU_PERSONA, persona_name="德谬歌",
-                       max_tokens=(16384 if longform_on else None))
+    # ── 优先走多轮工具查证 Agent 引擎（world="hsr"）──
+    _engine = (await _txt("demiu_engine", "huimou_engine", "agent")).lower()
+    answer = ""
+    _agent_sources: list[dict] = []
+    corpus_docs: list[dict] = []
+    ak_docs: list[dict] = []
+    if _engine == "agent":
+        try:
+            from core import agent_loop
+            _ok, _why = await agent_loop.available()
+            if _ok:
+                logger.info(f"[德谬歌] {sid} 问={question[:40]!r} engine=agent（world=hsr）")
+                _ar = await agent_loop.run(
+                    question, sid,
+                    history=huimou._recent_history(sid),
+                    world="hsr",
+                    persona_name="德谬歌",
+                    persona_style="星穹列车智库守档人：平实、干净、有条理、重查证；不扮演游戏角色，不谄媚灌水。",
+                    longform_on=longform_on,
+                    max_tokens_override=(16384 if longform_on else None),
+                )
+                if _ar.ok:
+                    answer = _ar.answer
+                    _agent_sources = _ar.sources or []
+                    logger.info("[德谬歌] agent：%d 轮 / %d 次工具 / %.1fs / 核验来源 %d 条",
+                                _ar.turns, _ar.tool_calls, _ar.elapsed, len(_agent_sources))
+                else:
+                    logger.warning("[德谬歌] agent 失败（%s），降级 legacy 检索", _ar.error)
+            else:
+                logger.warning("[德谬歌] agent 不可用（%s），降级 legacy 检索", _why)
+        except Exception as e:
+            logger.warning("[德谬歌] agent 异常（%s），降级 legacy 检索", e)
+
+    # ── 兜底：legacy 规划 + 单轮检索 + 生成 ──
+    if not answer:
+        world, keywords = await huimou.plan(question, sender, lite_model, system=PLAN_SYSTEM_DEMIU)
+        logger.info(f"[德谬歌] {sid} 问={question[:40]!r} 判域={world} 关键词={keywords}")
+
+        use_local = (await _txt("demiu_local_corpus", "huimou_local_corpus", "true")).lower() == "true"
+        clip_chars = max(800, int(await _num("demiu_local_chars", "", 4000)))
+        use_v2 = (await _txt("lore_v2_enabled", "", "false")).lower() in ("1", "true", "yes", "on")
+        if use_v2:
+            corpus_docs = collect_local_v2(keywords, max(6, max_docs), question=question) if use_local else []
+        else:
+            corpus_docs = collect_local(keywords, max_docs, clip_chars) if use_local else []
+        if corpus_docs:
+            ak_docs, upstream_ok = [], True
+            logger.info(f"[德谬歌] {sid} 本地库命中 {len(corpus_docs)} 篇，跳过上游")
+        else:
+            ak_docs, upstream_ok = await huimou.collect_akasha("hsr", keywords, max_docs, read_lines)
+
+        note = ""
+        if world in _WORLD_CN:
+            note = ("[注意] 本次问题被判为《%s》，不在德谬歌的归档范围"
+                    "（德谬歌只管《崩坏：星穹铁道》）。请在回答里如实说明，"
+                    "并建议对方去问对口的档案员。\n\n" % _WORLD_CN[world])
+
+        web_txt = ""
+        if (await _txt("demiu_web_search", "", "true")).lower() == "true" and keywords:
+            try:
+                items = await websearch.search(" ".join(keywords[:2]), limit=5)
+                web_txt = websearch.format_for_evidence(items, " ".join(keywords[:2]))
+            except Exception as e:
+                logger.debug("[德谬歌] 联网搜索失败（忽略）：%s", e)
+
+        evidence = (note + huimou.build_evidence(corpus_docs + ak_docs, [], upstream_ok=upstream_ok)
+                    + web_txt)
+
+        suffix = OUTPUT_RULES
+        if use_skill:
+            sk = await akasha.skill("hsr", "search")
+            if sk:
+                suffix += "\n\n[崩坏：星穹铁道·查证规范摘要]\n" + sk[:1800]
+        if longform_on:
+            suffix += longform.LONGFORM_PROMPT
+            suffix += ("\n\n[篇幅·覆盖前文]此前所有「不超过3000字」等要求作废："
+                       "**正文不少于 5000 字**。")
+
+        answer = await huimou.generate(question, sender, huimou._recent_history(sid), evidence,
+                                       main_model, temperature, suffix,
+                                       persona=DEMIU_PERSONA, persona_name="德谬歌",
+                                       max_tokens=(16384 if longform_on else None))
+
     text = huimou.clean_answer(answer)
     if longform_on and text:
         try:
             text = longform.strip_inline_sources(text)
             text = longform.drop_model_sources(text)
-            _src = longform.render_sources(corpus_docs + ak_docs)
+            _src = longform.render_sources(corpus_docs + ak_docs + _agent_sources)
             if _src:
                 text = text.rstrip() + "\n" + _src
         except Exception as e:
@@ -392,9 +419,9 @@ async def _answer(matcher, event: MessageEvent, sid: str, sender: str, question:
     # ── 出图（不出原文块；牌面只放问题 + 正文）──
     img_sent = False
     if img_mode in ("always", "auto"):
-        src = "本地库" if corpus_docs else "上游"
+        src = "多轮查证" if _agent_sources else ("本地库" if corpus_docs else "上游")
         meta = "崩坏：星穹铁道 · 资料 %d 篇（%s）· %s" % (
-            len(corpus_docs) + len(ak_docs), src, time.strftime("%Y-%m-%d %H:%M"))
+            len(_agent_sources) or (len(corpus_docs) + len(ak_docs)), src, time.strftime("%Y-%m-%d %H:%M"))
         async with huimou._RENDER_SEM:
             png = await huimou_render.render_png(question, text, [], meta=meta,
                                                  scale=img_scale, brand=BRAND, footer=FOOTER)

@@ -859,33 +859,19 @@ async def _answer(sender_matcher, event: MessageEvent, session_id: str, sender: 
     #   2 字 → chunk_bigram、同音 → chunk_pinyin、3 字以上 → chunk_fts，
     #   agent 自己也能 browse_docs / find_entity 去看库里有什么。
     # planner 没给词就让 agent 拿原问句自己查，—— 不再事先猜。
-    world, keywords = await plan(question, sender, lite_model)
-    logger.info(f"[灰眸] {session_id} 问={question[:40]!r} 域={world} 关键词={keywords}")
-
-    # ── 引擎选择（提前判断）──
-    # ⚠️ 2026-11-24 修（实测浪费）：
-    #   原来 _engine 的判断在 1297 行 —— 也就是**在整套 legacy 检索跑完之后**。
-    #   而 agent 分支只拿 question 和 history，拼好的 evidence 根本没用上。
-    #   实测代价：每次 /灰眸 都白跑 6 个检索轨道 + **2 次联网搜索**，
-    #   90 秒里有相当一部分耗在这里。
-    #   huimou_engine = "agent"  → 多轮工具调用的 agent（跳过下面的 legacy 检索）
-    #   huimou_engine = "legacy" → 一次性组装（默认）
+    # ── 引擎选择（提前到 plan() 之前，agent 模式下不再白跑一次 planner）──
     _engine = (await database.get_setting("huimou_engine", "legacy") or "legacy").strip().lower()
     _use_agent = (_engine == "agent")
-    # 想让 agent 也带上 legacy 的检索结果（做交叉验证）就打开这个开关，
-    # 代价是慢一倍。默认关。
     _agent_prefetch = ((await database.get_setting("huimou_agent_prefetch", "false") or "false")
                        .strip().lower() == "true")
-
-    # ── 检索：先本地全量库，再上游 ──
-    #
-    # ⚠️ 2026-11-24：agent 模式下整块跳过。
-    #   agent_loop 自己会调 search_evidence / read_evidence 重新检索，
-    #   下面这五条轨道（v2 切片 + akasha 上游 + 本地资料 + 考据 agent + 联网）
-    #   的结果**根本传不进去** —— 实测每次白跑，其中含 2 次联网搜索。
-    #   想让 agent 也吃 legacy 的结果（做交叉验证）就把
-    #   huimou_agent_prefetch 打开，代价是耗时翻倍。
     _skip_legacy = _use_agent and not _agent_prefetch
+
+    world, keywords = "gi", []
+    if not _skip_legacy:
+        world, keywords = await plan(question, sender, lite_model)
+        logger.info(f"[灰眸] {session_id} 问={question[:40]!r} 域={world} 关键词={keywords}")
+    else:
+        logger.info(f"[灰眸] {session_id} 问={question[:40]!r} engine=agent（直进多轮查证，跳过前置 plan）")
 
     use_corpus = (await database.get_setting("huimou_local_corpus", "true")).lower() == "true"
     # 本地库是原神专用的（《日月全事》百科），而且是**按关键词**命中的。
@@ -1035,17 +1021,26 @@ async def _answer(sender_matcher, event: MessageEvent, session_id: str, sender: 
     _mt = 16384 if longform_on else None
     # 引擎已在函数开头判定（_engine / _use_agent / _skip_legacy）
     answer = ""
+    _agent_sources: list[dict] = []
     if _use_agent:
         try:
             from core import agent_loop
             _ok, _why = await agent_loop.available()
             if _ok:
-                _ar = await agent_loop.run(question, session_id,
-                                           history=_recent_history(session_id))
+                _ar = await agent_loop.run(
+                    question, session_id,
+                    history=_recent_history(session_id),
+                    world="gi",
+                    persona_name="灰眸",
+                    persona_style="提瓦特档案馆长与考据整理者：沉稳、克制、重实证、条理清晰；不扮演游戏角色，不谄媚灌水。",
+                    longform_on=longform_on,
+                    max_tokens_override=_mt,
+                )
                 if _ar.ok:
                     answer = _ar.answer
-                    logger.info("[灰眸] agent：%d 轮 / %d 次工具 / %.1fs",
-                                _ar.turns, _ar.tool_calls, _ar.elapsed)
+                    _agent_sources = _ar.sources or []
+                    logger.info("[灰眸] agent：%d 轮 / %d 次工具 / %.1fs / 核验来源 %d 条",
+                                _ar.turns, _ar.tool_calls, _ar.elapsed, len(_agent_sources))
                 else:
                     logger.warning("[灰眸] agent 失败（%s），走 legacy 兜底", _ar.error)
             else:
@@ -1053,12 +1048,12 @@ async def _answer(sender_matcher, event: MessageEvent, session_id: str, sender: 
         except Exception as e:
             logger.warning("[灰眸] agent 异常（%s），走 legacy 兜底", e)
 
-    # ⚠️ 2026-11-24：agent 失败时的降级必须**现场补检索**。
-    #   因为 _skip_legacy=True 时上面那 5 条轨道压根没跑，evidence 是空的 ——
-    #   直接降级等于让模型空手作答（只剩人格提示词，最坏情况是编）。
+    # agent 失败降级时先补 plan + 现场补检索
     if not answer and _skip_legacy:
-        logger.info(f"[灰眸] {session_id} agent 无结果，现场补检索")
+        logger.info(f"[灰眸] {session_id} agent 无结果，现场补 plan 与检索")
         try:
+            if not keywords:
+                world, keywords = await plan(question, sender, lite_model)
             _fb_docs = []
             if use_corpus:
                 _fb_docs = (collect_corpus_v2(keywords, max(6, max_docs), _v2_budget,
@@ -1094,7 +1089,7 @@ async def _answer(sender_matcher, event: MessageEvent, session_id: str, sender: 
             text = longform.strip_inline_sources(text)
             # 模型会照提示词自己写一份〔参考来源〕，删掉它，统一由下面生成
             text = longform.drop_model_sources(text)
-            _src = longform.render_sources(corpus_docs + ak_docs + local_docs)
+            _src = longform.render_sources(corpus_docs + ak_docs + local_docs + _agent_sources)
             if _src:
                 text = text.rstrip() + "\n" + _src
         except Exception as e:

@@ -52,7 +52,7 @@ TOOL_SCHEMAS = [
                     "world": {
                         "type": "string",
                         "description": "作品域：gi=原神（默认），hsr=崩铁",
-                        "enum": ["gi", "hsr"],
+                        "enum": ["gi", "hsr", "zzz"],
                     },
                     "limit": {
                         "type": "integer",
@@ -153,7 +153,7 @@ TOOL_SCHEMAS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "world": {"type": "string", "enum": ["gi", "hsr"],
+                    "world": {"type": "string", "enum": ["gi", "hsr", "zzz"],
                               "description": "gi=原神，hsr=崩铁"},
                     "kind": {"type": "string",
                              "description": "类目：character/quest/dialogue/book/"
@@ -197,7 +197,7 @@ TOOL_SCHEMAS = [
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "description": "要查的专名"},
-                    "world": {"type": "string", "enum": ["gi", "hsr"]},
+                    "world": {"type": "string", "enum": ["gi", "hsr", "zzz"]},
                     "limit": {"type": "integer", "description": "默认 10，最多 30"},
                 },
                 "required": ["name"],
@@ -215,9 +215,28 @@ TOOL_SCHEMAS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "world": {"type": "string", "enum": ["gi", "hsr"]},
+                    "world": {"type": "string", "enum": ["gi", "hsr", "zzz"]},
                 },
                 "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "web_search",
+            "description": (
+                "联网搜索（tier=3 参考来源，单次问答最多 2 次）。"
+                "仅在两类场景调用：① 考据现实神话/哲学/历史原型；② 本地库查不到且涉及最新版本前瞻/刚上线内容。"
+                "严禁用联网结果覆盖游戏内一级原文。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "简短精准的中文或英文搜索词"},
+                    "limit": {"type": "integer", "description": "返回条数，默认 5，最多 6"},
+                },
+                "required": ["query"],
             },
         },
     },
@@ -254,6 +273,110 @@ class Budget:
 # 为什么要加：原来 AI **不知道库里有什么**。
 # 6 万篇文档、12 种类目、2 个作品域，它只能猜关键词，
 # 猜不中就反复换词。现在它可以先看目录再决定读哪篇。
+def _zzz_connect():
+    import os, sqlite3
+    from core import zzz_corpus
+    if not os.path.isfile(zzz_corpus.DB):
+        return None
+    con = sqlite3.connect(f"file:{zzz_corpus.DB}?mode=ro", uri=True, timeout=10)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def _zzz_search(query: str, limit: int = 6) -> str:
+    from core import zzz_corpus
+    hits = zzz_corpus.search(query, limit=limit) if zzz_corpus.available() else []
+    if not hits:
+        return _ok(query=query, world="zzz", count=0, results=[],
+                   hint="绝区零本地库没有命中。可换简短关键词、别名，或用 browse_docs(world='zzz') 查看目录。")
+    results = []
+    for h in hits:
+        path = h.get("path") or ""
+        name = h.get("name") or path
+        content = (h.get("content") or h.get("snippet") or "").strip()
+        src = h.get("source") or "zzz_official"
+        tier = 1 if ("official" in src or "miyoushe" in src or "wiki" in src) else 2
+        results.append({
+            "id": f"zzz:{path}",
+            "path": path,
+            "title": name,
+            "source_cn": f"绝区零官方/维基档案({src})",
+            "tier": tier,
+            "preview": content[:260],
+            "truncated": len(content) > 260,
+        })
+    return _ok(
+        query=query, world="zzz", count=len(results), results=results,
+        hint="如需完整正文请用 read_doc(path) 或 read_evidence(evidence_id='zzz:<path>')。",
+    )
+
+
+def _zzz_read(path_or_id: str, offset: int = 0, limit: int = 3500) -> str:
+    path = path_or_id[4:] if path_or_id.startswith("zzz:") else path_or_id
+    con = _zzz_connect()
+    if not con:
+        return _err("绝区零本地库不可用")
+    try:
+        row = con.execute(
+            "SELECT path, name, category, source, content FROM docs WHERE path = ? OR name = ? LIMIT 1",
+            (path, path),
+        ).fetchone()
+    finally:
+        con.close()
+    if not row:
+        return _err(f"绝区零库未找到文档：{path[:60]}")
+    text = row["content"] or ""
+    chunk = text[offset:offset + limit]
+    return _ok(
+        evidence_id=f"zzz:{row['path']}",
+        path=row["path"],
+        title=row["name"] or row["path"],
+        category=row["category"] or "",
+        source_cn=f"绝区零官方/维基档案({row['source'] or 'zzz'})",
+        tier=1,
+        offset=offset,
+        total_chars=len(text),
+        truncated=(offset + limit) < len(text),
+        text=chunk,
+    )
+
+
+def _zzz_browse(pattern: str = "", kind: str = "", limit: int = 30) -> str:
+    con = _zzz_connect()
+    if not con:
+        return _err("绝区零本地库不可用")
+    try:
+        sql = "SELECT path, name, category, source, bytes FROM docs WHERE status='ok'"
+        params = []
+        if kind:
+            sql += " AND (category LIKE ? OR type LIKE ?)"
+            params.extend([f"%{kind}%", f"%{kind}%"])
+        if pattern:
+            sql += " AND (name LIKE ? OR path LIKE ?)"
+            params.extend([f"%{pattern}%", f"%{pattern}%"])
+        sql += " ORDER BY rowid DESC LIMIT ?"
+        params.append(limit)
+        rows = [dict(r) for r in con.execute(sql, params).fetchall()]
+    finally:
+        con.close()
+    return _ok(world="zzz", count=len(rows), results=rows, hint="要读哪篇就用 read_doc(path)。")
+
+
+def _zzz_stats() -> str:
+    con = _zzz_connect()
+    if not con:
+        return _err("绝区零本地库不可用")
+    try:
+        total = con.execute("SELECT COUNT(*) FROM docs WHERE status='ok'").fetchone()[0]
+        cats = con.execute(
+            "SELECT COALESCE(category, '未分类'), COUNT(*) FROM docs WHERE status='ok' GROUP BY category ORDER BY COUNT(*) DESC LIMIT 20"
+        ).fetchall()
+        latest = con.execute("SELECT MAX(fetched_at) FROM docs").fetchone()[0]
+    finally:
+        con.close()
+    return _ok(world="zzz", total_docs=total, latest_fetched=latest, categories=dict(cats))
+
+
 def tool_browse_docs(args: dict) -> str:
     world = str(args.get("world") or "gi").strip() or "gi"
     kind = str(args.get("kind") or "").strip()
@@ -264,6 +387,8 @@ def tool_browse_docs(args: dict) -> str:
         limit = 30
     limit = max(1, min(80, limit))
 
+    if world == "zzz":
+        return _zzz_browse(pattern=pattern, kind=kind, limit=limit)
     rows = evidence.browse_docs(world=world, kind=kind, pattern=pattern, limit=limit)
     if not rows:
         return _ok(count=0, results=[],
@@ -287,7 +412,13 @@ def tool_read_doc(args: dict) -> str:
     limit = max(200, min(12000, limit))
     offset = max(0, offset)
 
+    if path.startswith("zzz:"):
+        return _zzz_read(path, offset=offset, limit=limit)
     r = evidence.read_doc(path, offset=offset, limit=limit)
+    if not r:
+        z = _zzz_read(path, offset=offset, limit=limit)
+        if '"ok": true' in z:
+            return z
     if not r:
         return _err("没找到这篇文档：%s" % path[:60])
     return json.dumps(r, ensure_ascii=False)
@@ -313,6 +444,8 @@ def tool_find_entity(args: dict) -> str:
 
 def tool_doc_stats(args: dict) -> str:
     world = str(args.get("world") or "gi").strip() or "gi"
+    if world == "zzz":
+        return _zzz_stats()
     st = evidence.doc_stats(world=world)
     if not st or not st.get("ok"):
         return _err("库统计失败")
@@ -344,6 +477,8 @@ def tool_search(args: dict) -> str:
         limit = 6
     limit = max(1, min(12, limit))
 
+    if world == "zzz":
+        return _zzz_search(q, limit=limit)
     hits = evidence.search(q, world=world, limit=limit, text_limit=200)
     if not hits:
         return _ok(query=q, count=0, results=[],
@@ -370,6 +505,8 @@ def tool_read(args: dict) -> str:
     except Exception:
         limit = 1500
 
+    if eid.startswith("zzz:"):
+        return _zzz_read(eid, offset=offset, limit=limit)
     r = evidence.read(eid, offset=offset, limit=limit)
     if not r:
         return _err(f"证据 {eid} 不存在。请检查 ID，或重新 search。")
@@ -460,3 +597,35 @@ def dispatch(name: str, args: dict, budget: Budget) -> str:
     except Exception as e:
         logger.warning("[tools] %s 执行失败：%s: %s", name, type(e).__name__, e)
         return _err(f"{name} 执行失败：{type(e).__name__}")
+
+async def tool_web_search_async(args: dict, budget: Budget) -> str:
+    """异步联网搜索工具（单次问答最多 2 次，tier=3 参考来源）。"""
+    q = str((args or {}).get("query") or "").strip()
+    if not q:
+        return _err("query 不能为空")
+    if budget.per_tool.get("web_search", 0) >= 2:
+        return _err("联网搜索已达上限（2 次），请结合已有资料作答。")
+    if not budget.take("web_search"):
+        return _err(f"工具调用已达上限（{budget.max_calls} 次）。请基于已有证据直接作答。")
+    try:
+        limit = max(1, min(6, int((args or {}).get("limit") or 5)))
+    except Exception:
+        limit = 5
+    try:
+        from core import websearch
+        items = await websearch.search(q, limit=limit)
+        if not items:
+            return _ok(query=q, tier=3, count=0, results=[], hint="联网未搜到相关结果。")
+        results = []
+        for it in items[:limit]:
+            results.append({
+                "title": str(it.get("title") or "")[:120],
+                "snippet": str(it.get("snippet") or it.get("body") or "")[:300],
+                "url": str(it.get("url") or it.get("href") or "")[:200],
+                "tier": 3,
+                "source_cn": "联网检索（非游戏内原文，仅作现实原型或最新动态参考）",
+            })
+        return _ok(query=q, tier=3, count=len(results), results=results)
+    except Exception as e:
+        logger.warning("[tools] web_search 失败：%s: %s", type(e).__name__, e)
+        return _err(f"web_search 失败：{type(e).__name__}")
