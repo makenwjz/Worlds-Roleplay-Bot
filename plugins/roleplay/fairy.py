@@ -370,8 +370,10 @@ async def _answer(matcher, event: MessageEvent, sid: str, sender: str, question:
     if not text:
         await matcher.finish("本地档案里没有查到可用的资料。可以换个说法再问我一次。")
 
-    if len(text) > 900:
-        img_scale = 1
+    if len(text) > 2200:
+        img_scale = 1.0
+    elif len(text) > 900:
+        img_scale = min(float(img_scale), 1.5)
 
     # ── 出图 ──
     img_sent = False

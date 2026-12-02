@@ -1108,10 +1108,11 @@ async def _answer(sender_matcher, event: MessageEvent, session_id: str, sender: 
     # 想恢复就把 huimou_quote_docs 调回 3。
     quote_docs = max(0, int(await _num("huimou_quote_docs", "0")))
     quote_lines = max(3, int(await _num("huimou_quote_lines", "14")))
-    img_scale = max(1, min(3, int(await _num("huimou_image_scale", "2"))))
-    # 现在正文动不动两三千字，2 倍缩放的图会高到 8000px+，QQ 会压得糊成一团
-    if len(text) > 900:
-        img_scale = 1
+    img_scale: float = float(max(1, min(3, int(await _num("huimou_image_scale", "2")))))
+    if len(text) > 2200:
+        img_scale = 1.0
+    elif len(text) > 900:
+        img_scale = min(img_scale, 1.5)
     image_sent = False
     all_docs = corpus_docs + ak_docs
 
@@ -1125,10 +1126,11 @@ async def _answer(sender_matcher, event: MessageEvent, session_id: str, sender: 
                 logger.warning(f"[灰眸] 原文切取失败：{type(e).__name__}: {e}")
                 quotes = []
         if img_mode == "always" or quotes:
-            world_name = akasha.WORLD_NAMES.get(world, "本地资料")
-            src_n = len(all_docs) + len(local_docs)
+            world_name = akasha.WORLD_NAMES.get(world, "原神")
+            src_n = len(_agent_sources) or (len(all_docs) + len(local_docs))
+            src_tag = "（多轮查证）" if _agent_sources else ("（本地库）" if corpus_docs else "")
             meta = "%s · 资料 %d 篇%s · %s" % (
-                world_name, src_n, "（本地库）" if corpus_docs else "", time.strftime("%Y-%m-%d %H:%M"))
+                world_name, src_n, src_tag, time.strftime("%Y-%m-%d %H:%M"))
             async with _RENDER_SEM:
                 png = await huimou_render.render_png(
                     question, text, quotes, meta=meta, scale=img_scale)

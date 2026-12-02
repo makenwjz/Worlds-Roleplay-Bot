@@ -1,34 +1,21 @@
 # -*- coding: utf-8 -*-
-"""灰眸 / 德谬歌档案卡：把整篇回答渲染成一张 PNG。
+"""灰眸 / 德谬歌 / Fairy 档案卡渲染器：把整篇考据回答渲染成高可读性 PNG。
 
-════ 2026-11-24 可读性改版 ════
-
-实测旧版样图（767KB / 2000×3836）发现的五个问题：
-
-  ① 引号混用  —— 正文里出现英文直引号 "炉契烬"，而其他地方是「」，
-                 同一张图里两种引号并存，很扎眼。
-  ② 列表缩进错位 —— `1. 2. 3.` 的序号列占 46px 但整块没有左内边距，
-                 正文和列表项的起点对不齐，看起来像悬空的一块。
-  ③ 段间距不均 —— 【小标题】下方 16px、正文段间 11px、空行 14px，
-                 三种间距混在一起，读起来没有节奏。
-  ④ 图太高   —— 1000px 宽 + 27px 字号 + 1.95 行高，1600 字能到 3836px，
-                 群里会被压糊。
-  ⑤ 层次不足 —— 【一句话结论】和【信息来源】跟正文一模一样，
-                 读者要自己去找重点。
-
-本版改动：
-  · 引号归一（"..." → 「...」），`**粗体**` 松绑成 <strong>
-  · 列表用左内边距 + 固定序号列，与正文左缘对齐
-  · 间距梯级化：节 30/12、段 8、空行 10 —— 由大到小，节奏清楚
-  · 宽度 1080、字号 26、行高 1.8 —— 同样文字高度降约 25%
-  · 【一句话结论】渲染成带底色的引导块（第一眼就看到结论）
-  · 【信息来源】降级成小号灰字列表（元信息，不该跟正文抢视线）
-  · 原文引用块换成更轻的样式
-
-实现说明（这些坑都踩过，别改回去）：
-- 用 document.body.scrollHeight 测高在 Chromium 里会返回**视口高度**，长卡会被截断；
-- clip 超出视口又会被裁到视口高度 —— 所以必须「先量 .card 的高度 → 改视口 → 再裁切」。
-- 渲染失败一律返回 None，调用方必须能退回纯文本。
+════ 2026-12-02 视觉与排版升级 ════
+1. 三界专属视觉主题（按 brand 自动识别）：
+   · 灰眸（原神）     → 暖纸墨金（典雅书卷宣纸 + 墨金点缀）
+   · 德谬歌（崩铁）   → 星轨靛金（星夜微冷纸面 + 列车靛蓝/星金）
+   · Fairy（绝区零）  → 终端青珀（新艾利都情报终端 + 碧青/琥珀）
+2. 信息层级全面升级：
+   · 【一句话结论】/【摘要】 → 带标题徽章的高亮引导卡
+   · 【关键词】              → 精致关键词胶囊标签组
+   · 一、/二、/1.1           → 独立二级小标题（告别平铺纯正文）
+   · 1. 关键词：正文         → 自动加粗「关键词：」引导，3 秒速览重点
+   · 【尚待确认】            → 独立琥珀提示卡，一眼区分“未实锤”边界
+   · 【信息来源】/〔参考来源〕→ 底部紧凑元信息区 + 来源可信度彩色徽章（官方原文/社区考据/联网参考）
+   · Markdown 兜底           → 自动吸收偶发漏网的 ## / ### / > 引用 / --- / `词条`
+3. 清晰度与体积平衡：
+   · 支持浮点 device_scale_factor（1.5x 兼顾手机端高清锐利与单次直出不超限）。
 """
 from __future__ import annotations
 
@@ -39,30 +26,111 @@ import re
 logger = logging.getLogger("huimou.render")
 
 WIDTH = 1080
-SCALE = 2
+SCALE = 2.0
 MAX_BYTES = 1_800_000
 
-# ── 暖纸墨金 ────────────────────────────────────────────────────
-BG_TOP = "#FBF8F1"
-BG_BOTTOM = "#F4EFE4"
-CARD_BORDER = "#E2D9C6"
-ACCENT = "#A8804A"
-TITLE = "#2B2622"
-BODY = "#3B352E"
-DIM = "#8C8375"
-SECT = "#7A5C2E"
-QUOTE_BG = "#F2ECDF"
-QUOTE_BORDER = "#E0D5BF"
-QUOTE_TEXT = "#4A433A"
-GUTTER = "#B3A994"
-LEAD_BG = "#F6F0E2"        # 【一句话结论】的底色
-LEAD_BORDER = "#C9A961"
-HILITE = "#8A6A34"         # 正文内「引文」的强调色
+# ── 三界专属主题色板 ─────────────────────────────────────────────
+THEMES = {
+    "gi": {
+        "bg_top": "#FCF9F2",
+        "bg_bottom": "#F4EFE2",
+        "card_border": "#E3DAC7",
+        "accent": "#A87E3E",
+        "accent_soft": "#EFE5CF",
+        "title": "#26201B",
+        "body": "#363029",
+        "dim": "#837A6C",
+        "sect": "#755422",
+        "subsect": "#3F3222",
+        "lead_bg": "#F7F0DF",
+        "lead_border": "#C9A155",
+        "warn_bg": "#FBF3E4",
+        "warn_border": "#D49B4B",
+        "warn_title": "#94621D",
+        "quote_bg": "#F2EBDC",
+        "quote_border": "#DDD1B8",
+        "quote_text": "#463E35",
+        "gutter": "#AFA48E",
+        "hilite": "#876128",
+        "chip_bg": "#EFE8D8",
+        "badge_bg": "#EFE5CF",
+        "badge_fg": "#755422",
+    },
+    "hsr": {
+        "bg_top": "#F8FAFE",
+        "bg_bottom": "#EEF2FA",
+        "card_border": "#D6DFEE",
+        "accent": "#3B5B92",
+        "accent_soft": "#E4ECF8",
+        "title": "#1C2433",
+        "body": "#2F384A",
+        "dim": "#6E7B91",
+        "sect": "#2A4473",
+        "subsect": "#243554",
+        "lead_bg": "#EDF2FC",
+        "lead_border": "#B89042",
+        "warn_bg": "#FAF5E8",
+        "warn_border": "#C99A45",
+        "warn_title": "#8A641E",
+        "quote_bg": "#EBF0F9",
+        "quote_border": "#CFD9EC",
+        "quote_text": "#38455C",
+        "gutter": "#97A5BD",
+        "hilite": "#2D4F85",
+        "chip_bg": "#E5ECF7",
+        "badge_bg": "#E4ECF8",
+        "badge_fg": "#2A4473",
+    },
+    "zzz": {
+        "bg_top": "#F7FAFA",
+        "bg_bottom": "#ECF2F2",
+        "card_border": "#CFE0DF",
+        "accent": "#0F766E",
+        "accent_soft": "#DFF0EE",
+        "title": "#182424",
+        "body": "#2B3A3A",
+        "dim": "#657A79",
+        "sect": "#0C5E58",
+        "subsect": "#1F3B3A",
+        "lead_bg": "#E6F4F2",
+        "lead_border": "#D97706",
+        "warn_bg": "#FEF5E7",
+        "warn_border": "#D97706",
+        "warn_title": "#9A5204",
+        "quote_bg": "#E8F0F0",
+        "quote_border": "#C5D9D8",
+        "quote_text": "#334747",
+        "gutter": "#8FA6A5",
+        "hilite": "#0E6B64",
+        "chip_bg": "#E0EEED",
+        "badge_bg": "#DFF0EE",
+        "badge_fg": "#0C5E58",
+    },
+}
 
-# 这些节名用「引导块」渲染 —— 是一眼要抓的结论
-LEAD_SECTIONS = ("【一句话结论】", "【结论】", "【一句话总结】")
-# 这些节名降级成元信息样式
-META_SECTIONS = ("【信息来源】", "【参考来源】")
+# 兼容旧引用常量
+BG_TOP = THEMES["gi"]["bg_top"]
+BG_BOTTOM = THEMES["gi"]["bg_bottom"]
+CARD_BORDER = THEMES["gi"]["card_border"]
+ACCENT = THEMES["gi"]["accent"]
+TITLE = THEMES["gi"]["title"]
+BODY = THEMES["gi"]["body"]
+DIM = THEMES["gi"]["dim"]
+SECT = THEMES["gi"]["sect"]
+
+LEAD_SECTIONS = ("【一句话结论】", "【结论】", "【一句话总结】", "【摘要】")
+KEYWORD_SECTIONS = ("【关键词】",)
+WARN_SECTIONS = ("【尚待确认】", "【存疑与待确认】", "【待确认】")
+META_SECTIONS = ("【信息来源】", "【参考来源】", "〔参考来源〕", "〔信息来源〕")
+
+
+def _pick_theme(brand: str) -> dict:
+    b = (brand or "").lower()
+    if "德谬歌" in b or "astral" in b or "星穹" in b or "hsr" in b:
+        return THEMES["hsr"]
+    if "fairy" in b or "绝区零" in b or "新艾利都" in b or "eridu" in b or "zzz" in b:
+        return THEMES["zzz"]
+    return THEMES["gi"]
 
 
 def esc(t) -> str:
@@ -71,123 +139,247 @@ def esc(t) -> str:
 
 # ── 文本归一 ────────────────────────────────────────────────────
 _ASCII_QUOTE_PAIRS = re.compile(r'"([^"\n]{1,80})"')
-_BOLD_RE = re.compile(r"\*\*([^*\n]{1,60})\*\*")
+_BOLD_RE = re.compile(r"\*\*([^*\n]{1,80})\*\*")
+_CODE_RE = re.compile(r"`([^`\n]{1,60})`")
 
 
 def normalize_quotes(text: str) -> str:
-    """把英文直引号换成中文引号，与正文里的「」统一。
-
-    只处理成对的短引号（<= 80 字），避免把跨段的引号误配对。
-    """
+    """把英文直引号与成对中文双引号统一成「」，减少混用杂乱感。"""
     t = text or ""
-    # "..." → 「...」
     t = _ASCII_QUOTE_PAIRS.sub(lambda m: "「" + m.group(1) + "」", t)
-    # 单引号成对 → 『』（嵌套用）
+    t = re.sub(r"“([^”\n]{1,80})”", lambda m: "「" + m.group(1) + "」", t)
     t = re.sub(r"(?<![\w'])'(?![\w'])([^'\n]{1,40})'(?![\w'])",
                lambda m: "『" + m.group(1) + "』", t)
     return t
 
 
 def _inline(text: str) -> str:
-    """行内处理：先 esc，再把 **粗体** 和「引文」变成标记。"""
+    """行内处理：esc + **粗体** + `词条` + 短「引文」柔和强调。"""
     t = esc(text)
-    # **粗体** → <strong>
-    t = _BOLD_RE.sub(lambda m: "<strong>" + m.group(1) + "</strong>", t)
-    # 「引文」加一点强调色（不改字号，避免打断阅读）
-    t = re.sub(r"「([^」]{1,60})」", r'「<i class="hq">\1</i>」', t)
+    t = _BOLD_RE.sub(r"<strong>\1</strong>", t)
+    t = _CODE_RE.sub(r'<code class="chip">\1</code>', t)
+    # 仅对 <=40 字的短专名/短引文加轻微强调色；长段对话引文保持正常深墨色以防整段泛黄
+    t = re.sub(r"「([^」]{1,40})」", r'「<i class="hq">\1</i>」', t)
     return t
 
 
+def _inline_with_leadin(text: str) -> str:
+    """识别「关键词：正文」结构，把冒号前简短引导词自动加粗，提升扫读效率。"""
+    m = re.match(r"^([^：:，。！？；\n]{2,18})([：:])\s*(.+)$", text)
+    if m and not text.startswith(("http://", "https://", "「", "《")):
+        k, sep, rest = m.group(1), m.group(2), m.group(3)
+        # 避免把已经带 ** 的重复包裹
+        k_html = _inline(k) if "**" in k else f'<strong class="leadin">{_inline(k)}{esc(sep)}</strong>'
+        return f"{k_html} {_inline(rest)}" if "**" not in k else f"{k_html}{esc(sep)} {_inline(rest)}"
+    return _inline(text)
+
+
+def _format_source_line(text: str) -> str:
+    """给来源行末尾的可信度标注渲染彩色小徽章。"""
+    t = text.strip()
+    badge_html = ""
+    # 匹配末尾 （官方原文） / (原文) / （社区考据） / （联网参考） / （推断）
+    m = re.search(r"[（(]([^（）()]{2,18})[）)]$", t)
+    if m:
+        tag = m.group(1).strip()
+        cls = "tag-dim"
+        if any(k in tag for k in ("官方", "原文", "游戏内", "一级", "tier=1", "档案")):
+            cls = "tag-t1"
+        elif any(k in tag for k in ("社区", "考据", "wiki", "Wiki", "二级", "tier=2")):
+            cls = "tag-t2"
+        elif any(k in tag for k in ("联网", "推断", "参考", "三级", "tier=3")):
+            cls = "tag-t3"
+        t = t[:m.start()].rstrip(" —-·")
+        badge_html = f' <span class="src-tag {cls}">{esc(tag)}</span>'
+    return _inline(t) + badge_html
+
+
 # ── 正文分块 ────────────────────────────────────────────────────
-_RE_SECT = re.compile(r"^【.+】$")
+_RE_SECT = re.compile(r"^[【〔][^】〕]{1,24}[】〕]$")
+_RE_MD_H2 = re.compile(r"^#{1,2}\s+(.+)$")
+_RE_MD_H3 = re.compile(r"^#{3,4}\s+(.+)$")
+_RE_SUBSECT_CN = re.compile(r"^([一二三四五六七八九十]{1,3}[、.])\s*(.{2,36})$")
+_RE_SUBSECT_NUM = re.compile(r"^(\d{1,2}\.\d{1,2})\s+(.{2,40})$")
 _RE_NUM = re.compile(r"^(\d{1,2})[.、)]\s*(.+)$")
-_RE_BULLET = re.compile(r"^([·•▪\-–—])\s*(.+)$")
-_RE_KV = re.compile(r"^([^：:]{1,10})[：:]\s*(.+)$")
+_RE_BULLET = re.compile(r"^([·•▪\-–—\*])\s+(.+)$")
+_RE_QUOTE = re.compile(r"^>\s*(.+)$")
+_RE_HR = re.compile(r"^[-*_—]{3,}$")
+
+
+def _clean_sect_title(s: str) -> str:
+    return s.strip("【】〔〕").strip()
 
 
 def _para_html(text: str) -> str:
-    """答案正文 → HTML。识别 【小标题】/数字列表/项目符号/键值行。"""
+    """答案正文 → 结构化 HTML。"""
     out: list[str] = []
-    in_meta_section = False
-    in_lead = False
-    lead_buf: list[str] = []
+    mode = "body"  # body | lead | keywords | warn | meta
+    buf: list[str] = []
 
-    def flush_lead():
-        nonlocal lead_buf, in_lead
-        if in_lead and lead_buf:
-            inner = "".join(f'<div class="lead-p">{_inline(x)}</div>' for x in lead_buf)
-            out.append(f'<div class="lead">{inner}</div>')
-        lead_buf = []
-        in_lead = False
+    def flush_box():
+        nonlocal buf, mode
+        if not buf:
+            return
+        if mode == "lead":
+            inner = "".join(f'<div class="lead-p">{_inline(x)}</div>' for x in buf)
+            out.append(
+                '<div class="lead">'
+                '<div class="lead-tag">核心结论</div>'
+                f'{inner}</div>'
+            )
+        elif mode == "keywords":
+            kws = []
+            for line in buf:
+                for kw in re.split(r"[、，,；;|/]+", line):
+                    kw = kw.strip()
+                    if kw:
+                        kws.append(kw)
+            if kws:
+                pills = "".join(f'<span class="kw-pill">{esc(k)}</span>' for k in kws[:12])
+                out.append(f'<div class="kw-bar"><span class="kw-lbl">关键词</span>{pills}</div>')
+        elif mode == "warn":
+            inner_parts = []
+            for x in buf:
+                mb = _RE_BULLET.match(x) or _RE_NUM.match(x)
+                if mb:
+                    inner_parts.append(
+                        f'<div class="warn-li"><span class="warn-dot">•</span>'
+                        f'<span class="warn-txt">{_inline_with_leadin(mb.group(2))}</span></div>'
+                    )
+                else:
+                    inner_parts.append(f'<div class="warn-p">{_inline_with_leadin(x)}</div>')
+            out.append(
+                '<div class="warn-box">'
+                '<div class="warn-head">尚待确认 · 证据边界</div>'
+                f'{"".join(inner_parts)}</div>'
+            )
+        buf = []
 
     for raw in (text or "").split("\n"):
         s = raw.strip()
 
         if not s:
-            if in_lead:
-                continue                    # 引导块内部不留空
-            # 2026-11-24：列表项之间的空行不要变 gap，
-            # 否则 1./2./3. 之间会夹出零星的大缝，看起来像分散的段落。
-            # 紧挨着列表的空行待下一行出来再判断。
+            if mode in ("lead", "keywords", "warn"):
+                continue
             out.append('<div class="gap soft"></div>')
             continue
 
-        # 小标题
-        if _RE_SECT.fullmatch(s):
-            flush_lead()
-            if s in LEAD_SECTIONS:
-                in_lead = True
-                in_meta_section = False
-                out.append('<div class="lead-head">结论</div>')
-                continue
-            in_meta_section = s in META_SECTIONS
-            cls = "sect meta-sect" if in_meta_section else "sect"
-            out.append(f'<div class="{cls}">{esc(s)}</div>')
+        # 兜底识别 Markdown 分割线
+        if _RE_HR.fullmatch(s):
+            flush_box()
+            mode = "body"
+            out.append('<div class="hr"></div>')
             continue
 
-        # 引导块内容
-        if in_lead:
-            lead_buf.append(s)
+        # 兜底识别 Markdown # / ## 标题 → 转为节标题
+        mh2 = _RE_MD_H2.match(s)
+        if mh2:
+            s = f"【{mh2.group(1).strip('【】 ')}】"
+
+        # 节标题 【xxx】 / 〔xxx〕
+        if _RE_SECT.fullmatch(s):
+            flush_box()
+            if s in LEAD_SECTIONS:
+                mode = "lead"
+                continue
+            if s in KEYWORD_SECTIONS:
+                mode = "keywords"
+                continue
+            if s in WARN_SECTIONS:
+                mode = "warn"
+                continue
+            if s in META_SECTIONS:
+                mode = "meta"
+                out.append(f'<div class="sect meta-sect">{esc(_clean_sect_title(s))}</div>')
+                continue
+            mode = "body"
+            out.append(f'<div class="sect">{esc(_clean_sect_title(s))}</div>')
+            continue
+
+        # 特殊盒子收集
+        if mode in ("lead", "keywords", "warn"):
+            buf.append(s)
+            continue
+
+        # Markdown ### 标题 → 二级小标题
+        mh3 = _RE_MD_H3.match(s)
+        if mh3 and mode == "body":
+            out.append(f'<div class="subsect">{_inline(mh3.group(1).strip())}</div>')
+            continue
+
+        # 二级小标题：一、xxx / 1.1 xxx（短标题行，不以句号结尾）
+        if mode == "body":
+            ms1 = _RE_SUBSECT_CN.match(s)
+            if ms1 and not s.endswith(("。", "！", "？")):
+                out.append(
+                    f'<div class="subsect"><span class="sub-idx">{esc(ms1.group(1))}</span>'
+                    f'{_inline(ms1.group(2))}</div>'
+                )
+                continue
+            ms2 = _RE_SUBSECT_NUM.match(s)
+            if ms2 and not s.endswith(("。", "！", "？")):
+                out.append(
+                    f'<div class="subsect"><span class="sub-idx">{esc(ms2.group(1))}</span>'
+                    f'{_inline(ms2.group(2))}</div>'
+                )
+                continue
+
+        # Markdown 引用块 > ...
+        mq = _RE_QUOTE.match(s)
+        if mq and mode == "body":
+            out.append(f'<div class="callout">{_inline(mq.group(1))}</div>')
             continue
 
         # 数字列表
         m = _RE_NUM.match(s)
         if m:
-            cls = "li li-num meta-li" if in_meta_section else "li li-num"
-            out.append(f'<div class="{cls}">'
-                       f'<span class="num">{esc(m.group(1))}.</span>'
-                       f'<span class="lit">{_inline(m.group(2))}</span></div>')
+            if mode == "meta":
+                out.append(
+                    f'<div class="li li-num meta-li">'
+                    f'<span class="num">{esc(m.group(1))}.</span>'
+                    f'<span class="lit">{_format_source_line(m.group(2))}</span></div>'
+                )
+            else:
+                out.append(
+                    f'<div class="li li-num">'
+                    f'<span class="num">{esc(m.group(1))}.</span>'
+                    f'<span class="lit">{_inline_with_leadin(m.group(2))}</span></div>'
+                )
             continue
 
-        # 项目符号
+        # 项目符号列表
         m2 = _RE_BULLET.match(s)
         if m2:
-            cls = "li meta-li" if in_meta_section else "li"
-            out.append(f'<div class="{cls}">'
-                       f'<span class="num dot">•</span>'
-                       f'<span class="lit">{_inline(m2.group(2))}</span></div>')
+            if mode == "meta":
+                out.append(
+                    f'<div class="li meta-li">'
+                    f'<span class="num dot">•</span>'
+                    f'<span class="lit">{_format_source_line(m2.group(2))}</span></div>'
+                )
+            else:
+                out.append(
+                    f'<div class="li">'
+                    f'<span class="num dot">•</span>'
+                    f'<span class="lit">{_inline_with_leadin(m2.group(2))}</span></div>'
+                )
             continue
 
-        # 元信息节的普通行（来源条目常写成《书名》—— 来源）
-        if in_meta_section:
-            out.append(f'<div class="meta-p">{_inline(s)}</div>')
+        # 元信息节普通行
+        if mode == "meta":
+            out.append(f'<div class="meta-p">{_format_source_line(s)}</div>')
             continue
 
-        out.append(f'<div class="p">{_inline(s)}</div>')
+        out.append(f'<div class="p">{_inline_with_leadin(s)}</div>')
 
-    flush_lead()
+    flush_box()
 
-    # 2026-11-24：紧邻列表的 gap 收窄或去掉，让列表成一个整体
     html = "\n".join(out)
-    html = html.replace('<div class="gap soft"></div>\n<div class="li',
-                        '<div class="gap soft"></div>\n<div class="li')
-    # 列表项之间的 gap 直接删掉（连续 li 之间不该有空行）
-    import re as _re
-    html = _re.sub(r'(</div>)\n<div class="gap soft"></div>\n(<div class="li)',
-                   r'\1\n\2', html)
-    # 列表块紧右边的小标题，前面已经有 30px 上边距，gap 再多就松散
-    html = _re.sub(r'(<div class="gap soft"></div>)\n(<div class="sect)',
-                   r'\2', html)
+    # 连续列表项之间去掉空行缝隙
+    html = re.sub(r'(</div>)\n<div class="gap soft"></div>\n(<div class="li)', r'\1\n\2', html)
+    # 节标题 / 二级标题 / 卡片块前去掉多余空行
+    html = re.sub(r'(<div class="gap soft"></div>\n)+(<div class="(?:sect|subsect|lead|warn-box|kw-bar))', r'\2', html)
+    # 合并连续多个空行
+    html = re.sub(r'(<div class="gap soft"></div>\n){2,}', '<div class="gap soft"></div>\n', html)
     return html
 
 
@@ -218,90 +410,141 @@ def quote_html(q: dict) -> str:
 def build_html(question: str, answer: str, quotes: list[dict],
                *, meta: str = "", footer: str = "",
                brand: str = "灰眸 · AKASHA ARCHIVE") -> str:
+    th = _pick_theme(brand)
     qblocks = "".join(quote_html(q) for q in (quotes or []))
     qsection = ""
     if qblocks:
-        qsection = ('<div class="sect qsec">原文</div>'
+        qsection = ('<div class="sect qsec">检索原文节选</div>'
                     '<div class="qhint">以下为检索到的原始文本（左侧数字为原文行号）</div>'
                     + qblocks)
 
-    # 引号归一在渲染层兜底：模型偶尔会吐英文引号
     body_html = _para_html(normalize_quotes(answer))
+    meta_chips = ""
+    if meta:
+        bits = [b.strip() for b in meta.split("·") if b.strip()]
+        meta_chips = "".join(f'<span class="meta-item">{esc(b)}</span>' for b in bits)
 
     return f"""<!DOCTYPE html>
 <html lang="zh"><head><meta charset="utf-8"><style>
 * {{ margin:0; padding:0; box-sizing:border-box; }}
-body {{ background:{BG_BOTTOM};
-       font-family:"Noto Sans CJK SC","Source Han Sans SC","WenQuanYi Micro Hei",sans-serif; }}
-.card {{ width:{WIDTH}px; padding:44px 52px 36px;
-        background:linear-gradient(180deg,{BG_TOP} 0%,{BG_BOTTOM} 100%);
-        border:1px solid {CARD_BORDER}; border-top:4px solid {ACCENT}; border-radius:12px; }}
+body {{ background:{th['bg_bottom']};
+       font-family:"Noto Sans CJK SC","Source Han Sans SC","WenQuanYi Micro Hei",sans-serif;
+       -webkit-font-smoothing:antialiased; }}
+.card {{ width:{WIDTH}px; padding:46px 56px 38px;
+        background:linear-gradient(180deg,{th['bg_top']} 0%,{th['bg_bottom']} 100%);
+        border:1px solid {th['card_border']}; border-top:6px solid {th['accent']}; border-radius:14px; }}
 
 /* 头部 */
-.brand {{ color:{DIM}; font-size:19px; letter-spacing:6px; margin-bottom:12px; }}
-.q {{ color:{TITLE}; font-size:38px; font-weight:700; line-height:1.34; letter-spacing:.4px; }}
-.meta {{ color:{DIM}; font-size:20px; margin-top:12px; letter-spacing:.4px; }}
-.rule {{ height:1px; background:{CARD_BORDER}; margin:24px 0 6px; }}
+.top-bar {{ display:flex; align-items:center; justify-content:space-between; margin-bottom:16px; }}
+.brand-pill {{ display:inline-block; background:{th['badge_bg']}; color:{th['badge_fg']};
+              font-size:18px; font-weight:700; letter-spacing:3px; padding:6px 14px;
+              border-radius:6px; }}
+.q {{ color:{th['title']}; font-size:38px; font-weight:800; line-height:1.34; letter-spacing:.3px; }}
+.meta-row {{ display:flex; flex-wrap:wrap; gap:8px 16px; margin-top:14px; align-items:center; }}
+.meta-item {{ color:{th['dim']}; font-size:19px; letter-spacing:.3px; }}
+.meta-item + .meta-item::before {{ content:"·"; margin-right:16px; opacity:.55; }}
+.rule {{ height:1px; background:linear-gradient(90deg,{th['accent']} 0%,{th['card_border']} 35%,transparent 100%);
+        margin:22px 0 14px; }}
 
-/* 小标题：上边距大、下边距小 —— 让人一眼看出「这一节开始了」 */
-.sect {{ color:{SECT}; font-size:30px; font-weight:700; line-height:1.4;
-        margin:30px 0 12px; padding-left:14px; border-left:6px solid {ACCENT}; }}
-.meta-sect {{ font-size:25px; margin:32px 0 10px; border-left-color:{CARD_BORDER};
-             color:{DIM}; font-weight:700; }}
+/* 节标题 */
+.sect {{ color:{th['sect']}; font-size:29px; font-weight:800; line-height:1.38;
+        margin:30px 0 12px; padding-left:14px; border-left:5px solid {th['accent']};
+        letter-spacing:.4px; }}
+.meta-sect {{ font-size:22px; margin:30px 0 10px; border-left:4px solid {th['card_border']};
+             color:{th['dim']}; font-weight:700; letter-spacing:1px; }}
 .qsec {{ margin-top:34px; }}
 
+/* 二级小标题 */
+.subsect {{ color:{th['subsect']}; font-size:26px; font-weight:700; line-height:1.45;
+           margin:20px 0 8px; padding-bottom:5px; border-bottom:1px dashed {th['card_border']}; }}
+.sub-idx {{ color:{th['accent']}; margin-right:6px; }}
+
 /* 正文 */
-.p {{ color:{BODY}; font-size:26px; line-height:1.8; margin:8px 0;
-     word-break:break-word; letter-spacing:.1px; }}
+.p {{ color:{th['body']}; font-size:25px; line-height:1.82; margin:9px 0;
+     word-break:break-word; text-align:justify; letter-spacing:.15px; }}
 .gap {{ height:10px; }}
-.gap.soft {{ height:8px; }}
-.p strong {{ color:{TITLE}; font-weight:700; }}
-.hq {{ color:{HILITE}; font-style:normal; }}
+.gap.soft {{ height:7px; }}
+.hr {{ height:1px; background:{th['card_border']}; margin:20px 0; }}
+.p strong, .lit strong, .lead-p strong, .warn-p strong, .warn-txt strong {{
+    color:{th['title']}; font-weight:700; }}
+.leadin {{ color:{th['title']}; font-weight:700; }}
+.hq {{ color:{th['hilite']}; font-style:normal; font-weight:500; }}
+.chip {{ background:{th['chip_bg']}; color:{th['title']}; font-family:inherit;
+        font-size:22px; padding:1px 7px; border-radius:4px; }}
 
-/* 列表：整块左内边距 + 固定序号列，与正文左缘对齐 */
-.li {{ display:flex; margin:7px 0; padding-left:2px; }}
-.num {{ color:{ACCENT}; font-size:26px; flex:0 0 40px; line-height:1.8; font-weight:700; }}
-.num.dot {{ color:{ACCENT}; }}
-.lit {{ color:{BODY}; font-size:26px; line-height:1.8; flex:1 1 auto;
-       word-break:break-word; letter-spacing:.1px; }}
-.lit strong {{ color:{TITLE}; }}
+/* 列表 */
+.li {{ display:flex; margin:8px 0; padding-left:4px; }}
+.num {{ color:{th['accent']}; font-size:25px; flex:0 0 38px; line-height:1.82; font-weight:700; }}
+.num.dot {{ color:{th['accent']}; flex:0 0 28px; }}
+.lit {{ color:{th['body']}; font-size:25px; line-height:1.82; flex:1 1 auto;
+       word-break:break-word; text-align:justify; letter-spacing:.15px; }}
 
-/* 元信息列表（信息来源）：小一号、灰一点 */
+/* 【一句话结论】引导块 */
+.lead {{ background:{th['lead_bg']}; border:1px solid {th['card_border']};
+        border-left:6px solid {th['lead_border']}; border-radius:10px;
+        padding:18px 24px 18px 22px; margin:14px 0 12px; }}
+.lead-tag {{ display:inline-block; color:{th['accent']}; font-size:17px; font-weight:800;
+            letter-spacing:3px; margin-bottom:8px; text-transform:uppercase; }}
+.lead-p {{ color:{th['title']}; font-size:26px; font-weight:500; line-height:1.78;
+          margin:5px 0; word-break:break-word; text-align:justify; }}
+
+/* 【关键词】胶囊栏 */
+.kw-bar {{ display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:12px 0 16px; }}
+.kw-lbl {{ color:{th['dim']}; font-size:19px; font-weight:700; margin-right:4px; }}
+.kw-pill {{ background:{th['chip_bg']}; color:{th['sect']}; font-size:19px; font-weight:600;
+           padding:3px 12px; border-radius:999px; border:1px solid {th['card_border']}; }}
+
+/* 【尚待确认】琥珀提示卡 */
+.warn-box {{ background:{th['warn_bg']}; border:1px solid {th['card_border']};
+            border-left:5px solid {th['warn_border']}; border-radius:10px;
+            padding:16px 22px; margin:24px 0 12px; }}
+.warn-head {{ color:{th['warn_title']}; font-size:20px; font-weight:800;
+             letter-spacing:1.5px; margin-bottom:8px; }}
+.warn-p {{ color:{th['body']}; font-size:23px; line-height:1.76; margin:5px 0;
+          word-break:break-word; text-align:justify; }}
+.warn-li {{ display:flex; margin:5px 0; }}
+.warn-dot {{ color:{th['warn_border']}; flex:0 0 22px; font-size:23px; line-height:1.76; font-weight:700; }}
+.warn-txt {{ color:{th['body']}; font-size:23px; line-height:1.76; flex:1 1 auto; text-align:justify; }}
+
+/* 行内引用块 */
+.callout {{ background:{th['quote_bg']}; border-left:4px solid {th['accent']};
+           border-radius:6px; padding:12px 18px; margin:10px 0;
+           color:{th['quote_text']}; font-size:24px; line-height:1.78; }}
+
+/* 元信息列表（信息来源 + 彩色可信度徽章） */
 .meta-li {{ margin:5px 0; }}
-.meta-li .num {{ color:{GUTTER}; font-size:22px; flex:0 0 34px; line-height:1.7; }}
-.meta-li .lit {{ color:{DIM}; font-size:22px; line-height:1.7; }}
-.meta-p {{ color:{DIM}; font-size:22px; line-height:1.7; margin:5px 0 5px 2px;
+.meta-li .num {{ color:{th['gutter']}; font-size:21px; flex:0 0 32px; line-height:1.7; }}
+.meta-li .lit {{ color:{th['dim']}; font-size:21px; line-height:1.7; text-align:left; }}
+.meta-p {{ color:{th['dim']}; font-size:21px; line-height:1.7; margin:5px 0 5px 4px;
           word-break:break-word; }}
-
-/* 【一句话结论】：带底色的引导块 */
-.lead-head {{ color:{ACCENT}; font-size:19px; font-weight:700; letter-spacing:5px;
-             margin:26px 0 9px; opacity:.9; }}
-.lead {{ background:{LEAD_BG}; border-left:5px solid {LEAD_BORDER}; border-radius:8px;
-        padding:18px 22px; margin:0 0 6px; }}
-.lead-p {{ color:{TITLE}; font-size:27px; line-height:1.75; margin:4px 0;
-          word-break:break-word; letter-spacing:.1px; }}
-.lead-p strong {{ color:{TITLE}; }}
+.src-tag {{ display:inline-block; font-size:16px; font-weight:700; padding:1px 8px;
+           border-radius:4px; margin-left:4px; vertical-align:1px; }}
+.tag-t1 {{ background:#E2F3E8; color:#1E6B3B; }}
+.tag-t2 {{ background:#E4EEFB; color:#24528A; }}
+.tag-t3 {{ background:#F5ECD8; color:#8A5E1B; }}
+.tag-dim {{ background:{th['chip_bg']}; color:{th['dim']}; }}
 
 /* 原文引用块 */
-.qhint {{ color:{DIM}; font-size:20px; margin-bottom:14px; }}
-.quote {{ background:{QUOTE_BG}; border:1px solid {QUOTE_BORDER}; border-left:5px solid {ACCENT};
-         border-radius:9px; padding:16px 20px 16px 0; margin:0 0 18px; }}
-.qhead {{ color:{SECT}; font-size:21px; font-weight:700; margin:0 0 10px 18px;
+.qhint {{ color:{th['dim']}; font-size:19px; margin-bottom:14px; }}
+.quote {{ background:{th['quote_bg']}; border:1px solid {th['quote_border']};
+         border-left:5px solid {th['accent']}; border-radius:9px;
+         padding:16px 20px 16px 0; margin:0 0 18px; }}
+.qhead {{ color:{th['sect']}; font-size:20px; font-weight:700; margin:0 0 10px 18px;
          word-break:break-all; }}
-.qnote {{ color:{DIM}; font-size:18px; margin:0 0 10px 18px; }}
+.qnote {{ color:{th['dim']}; font-size:18px; margin:0 0 10px 18px; }}
 .ql {{ display:flex; }}
-.qn {{ color:{GUTTER}; font-size:19px; flex:0 0 52px; text-align:right;
+.qn {{ color:{th['gutter']}; font-size:18px; flex:0 0 50px; text-align:right;
       padding-right:11px; line-height:1.8; font-variant-numeric:tabular-nums; }}
-.qt {{ color:{QUOTE_TEXT}; font-size:23px; line-height:1.8; flex:1 1 auto;
+.qt {{ color:{th['quote_text']}; font-size:22px; line-height:1.8; flex:1 1 auto;
       padding-right:16px; word-break:break-word; white-space:pre-wrap; }}
 
 /* 页脚 */
-.foot {{ color:{DIM}; font-size:18px; line-height:1.7; margin-top:28px;
-        border-top:1px solid {CARD_BORDER}; padding-top:16px; white-space:pre-wrap; }}
+.foot {{ color:{th['dim']}; font-size:18px; line-height:1.68; margin-top:26px;
+        border-top:1px solid {th['card_border']}; padding-top:15px; white-space:pre-wrap; }}
 </style></head><body><div class="card">
-<div class="brand">{esc(brand)}</div>
+<div class="top-bar"><span class="brand-pill">{esc(brand)}</span></div>
 <div class="q">{esc(question)}</div>
-{f'<div class="meta">{esc(meta)}</div>' if meta else ''}
+{f'<div class="meta-row">{meta_chips}</div>' if meta_chips else ''}
 <div class="rule"></div>
 {body_html}
 {qsection}
@@ -314,12 +557,12 @@ DEFAULT_FOOTER = ("资料来自「智慧宫问问」公开档案：游戏内原�
 
 
 async def _render_once(question: str, answer: str, quotes: list[dict], *,
-                       meta: str, footer: str, width: int, scale: int,
+                       meta: str, footer: str, width: int, scale: float,
                        timeout: float, brand: str) -> bytes | None:
     try:
         from playwright.async_api import async_playwright
     except Exception as e:
-        logger.warning("playwright 不可用，灰眸降级为纯文本：%s", e)
+        logger.warning("playwright 不可用，档案卡降级为纯文本：%s", e)
         return None
 
     html = build_html(question, answer, quotes, meta=meta,
@@ -332,8 +575,9 @@ async def _render_once(question: str, answer: str, quotes: list[dict], *,
                       "--disable-dev-shm-usage"],
             )
             try:
+                sf = max(1.0, float(scale))
                 page = await browser.new_page(viewport={"width": width, "height": 400},
-                                              device_scale_factor=max(1, int(scale)))
+                                              device_scale_factor=sf)
                 await page.set_content(html, wait_until="load", timeout=timeout * 1000)
                 try:
                     await page.evaluate("document.fonts.ready")
@@ -347,7 +591,6 @@ async def _render_once(question: str, answer: str, quotes: list[dict], *,
                 )
                 if box and box.get("h"):
                     h = int(box["h"])
-                    # 必须先改视口再裁切：clip 超出视口会被截到视口高度
                     await page.set_viewport_size({"width": width, "height": max(400, h)})
                     await page.wait_for_timeout(100)
                     return await page.screenshot(
@@ -363,47 +606,23 @@ async def _render_once(question: str, answer: str, quotes: list[dict], *,
 
 async def render_png(question: str, answer: str, quotes: list[dict], *,
                      meta: str = "", footer: str = "", width: int = WIDTH,
-                     scale: int = SCALE, timeout: float = 60.0,
+                     scale: float = SCALE, timeout: float = 60.0,
                      brand: str = "灰眸 · AKASHA ARCHIVE") -> bytes | None:
     """渲染档案卡为 PNG；失败返回 None（调用方降级为纯文本）。"""
     png = await _render_once(question, answer, quotes, meta=meta, footer=footer,
                              width=width, scale=scale, timeout=timeout, brand=brand)
-    if png and len(png) > MAX_BYTES and scale > 1:
-        logger.info("档案卡 %d 字节偏大，降到 1 倍重渲", len(png))
+    if png and len(png) > MAX_BYTES and float(scale) > 1.0:
+        next_scale = 1.25 if float(scale) >= 1.8 else 1.0
+        logger.info("档案卡 %d 字节偏大，降到 %.2f 倍重渲", len(png), next_scale)
         small = await _render_once(question, answer, quotes, meta=meta, footer=footer,
-                                   width=width, scale=1, timeout=timeout, brand=brand)
-        if small:
+                                   width=width, scale=next_scale, timeout=timeout, brand=brand)
+        if small and len(small) <= MAX_BYTES:
+            png = small
+        elif small and next_scale > 1.0:
+            tiny = await _render_once(question, answer, quotes, meta=meta, footer=footer,
+                                      width=width, scale=1.0, timeout=timeout, brand=brand)
+            if tiny:
+                png = tiny
+        elif small:
             png = small
     return png
-
-
-if __name__ == "__main__":
-    import asyncio
-
-    demo_q = "炉契烬是什么"
-    demo_a = """【一句话结论】
-数据库里没有"炉契烬"这个词，只有拼音相同的「卢契烬」。它是至冬堡炉灰区的一个帮派，与「伊兹梅洛」对立。
-
-【剧情与设定分析】
-官方游戏内书籍里，卢契烬是被当作一个会"存续"的组织提及的。一份密报写道：「今日也未寻找到如冬贼阁下所说的『外乡旅者』，回禀后兹梅伊阁下认为此人是『高桌』与『卢契烬』能够存续的关键」。
-
-另一份守备记录里，被抓的潜入者被怀疑是「高桌」、「卢契烬」，还是「能源协会」派来的人。可见在官方文本中，卢契烬与高桌、能源协会并列，都是炉灰区有名号的势力。
-
-1. 炉灰区有三大势力：高桌、卢契烬、能源协会
-2. 卢契烬与伊兹梅洛对立
-3. 首领是兹梅伊
-
-【考据与细节】
-社区考据认为「卢契烬」这个名字本身带有"炉灰"意象，可能对应俄语中的某个词根。
-
-【尚待确认】
-资料里没有说明这个帮派的具体起源时间。
-
-【信息来源】
-1. 《Book1236》—— 游戏内书籍原文（原文）
-2. 《至冬.md》—— 社区考据（考据）"""
-    out = asyncio.run(render_png(demo_q, demo_a, [],
-                                 meta="原神 · 资料 6 篇 · 2026-11-24 10:30"))
-    if out:
-        open("/tmp/sample_after.png", "wb").write(out)
-        print("OK %d 字节" % len(out))
