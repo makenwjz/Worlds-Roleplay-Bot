@@ -168,20 +168,21 @@ def pick_artist(prompt_or_desc: str, level: str = "",
                 return ""          # 明确说不要
             return _ARTIST_STYLES[key]["tag"]
 
-    # ①.5 性别优先判断（男性角色用厚涂更合适）
-    MALE_HINTS = (
-        "1boy", "male", "man", "boy", "男性", "男人", "少年", "男孩",
-        "钟离", "zhongli", "达达利亚", "公子", "tartaglia", "魈", "xiao",
-        "迪卢克", "diluc", "凯亚", "kaeya", "温迪", "venti",
-        "荒泷一斗", "itto", "神里绫人", "ayato", "五郎", "gorou",
-        "雷泽", "razor", "班尼特", "bennett", "重云", "chongyun",
-        "丹恒", "刃", "景元", "瓦尔特", "杰帕德", "砂金", "星期日",
-        "莱卡恩", "比利", "冯莱卡恩", "赛斯", "安东",
-        "法尔伽", "卡皮塔诺", "队长", "戴因斯雷布", "丑角", "富人",
-        "潘塔罗涅", "公鸡", "木偶", "女士", "博士", "散兵",
+    # ①.5 性别优先判断（仅纯男性主体用厚涂；用整词正则避免 female/woman/human/cowboy_shot 误伤！）
+    _has_female = bool(re.search(r"\b(1girl|[2-9]girls|multiple girls|female|woman|girl)\b", t)) or any(
+        w in t for w in ("少女", "女孩", "女性", "女人", "姐姐", "妹妹", "大小姐")
     )
-    for m in MALE_HINTS:
-        if m in t:
+    if not _has_female:
+        if re.search(r"\b(1boy|[2-9]boys|male focus|male|man|boy|zhongli|tartaglia|xiao|diluc|kaeya|venti|itto|ayato|gorou|razor|bennett|chongyun)\b", t):
+            return _ARTIST_STYLES["painterly"]["tag"]
+        _MALE_CN = (
+            "男性", "男人", "少年", "男孩", "钟离", "达达利亚", "公子", "魈",
+            "迪卢克", "凯亚", "温迪", "荒泷一斗", "神里绫人", "五郎", "雷泽",
+            "班尼特", "重云", "丹恒", "景元", "瓦尔特", "杰帕德", "砂金", "星期日",
+            "莱卡恩", "比利", "赛斯", "安东", "赛维里安", "卡皮塔诺", "戴因斯雷布",
+            "丑角", "富人", "潘塔罗涅", "公鸡", "博士", "散兵",
+        )
+        if any(m in t for m in _MALE_CN):
             return _ARTIST_STYLES["painterly"]["tag"]
 
     # ② 打分
@@ -498,39 +499,63 @@ async def analyze(user_desc: str) -> dict:
     return empty
 
 
-async def build(user_desc: str, analysis: dict | None = None) -> dict:
-    """生成正负提示词。返回 {positive, negative, note, analysis}。
+async def build(user_desc: str, analysis: dict | None = None,
+                char_info: list[dict] | None = None) -> dict:
+    """单步流式生成 Anima 2.9B 正负提示词（角色权威档案 + Safebooru 标签直通，不经二次转译丢特征）。
 
-    失败时退回到「直接用原文 + 通用负面词」。
+    返回 {positive, negative, note, analysis, chars}。
     """
-    from core import llm
-    from core import latent_draw
+    import asyncio as _aio
+    from core import char_lookup, latent_draw, stream_llm
 
-    if analysis is None:
-        analysis = await analyze(user_desc)
+    # 1) 角色识别与外貌增强（若调用方已查好则复用）
+    if char_info is None:
+        char_info = _find_characters(user_desc)
+        if char_info:
+            try:
+                char_info = list(await _aio.gather(*(
+                    char_lookup.lookup_online(i["name"], i) for i in char_info
+                )))
+            except Exception as _oe:
+                logger.debug("[prompt_gen] 角色联网增强失败（忽略）: %s", _oe)
 
-    # 把结构化字段拼成可读文本喂给生成器
-    parts = []
-    labels = {
-        "subject": "主体", "count": "数量", "appearance": "外貌",
-        "outfit": "服饰", "expression": "表情", "pose": "动作",
-        "scene": "场景", "lighting": "光线", "composition": "构图",
-        "style": "风格", "orientation": "画幅", "mood": "情绪",
-    }
-    for k, cn in labels.items():
-        v = analysis.get(k)
-        if v and v != "无":
-            parts.append("%s：%s" % (cn, v))
-    structured = "\n".join(parts) if parts else ("原始描述：" + user_desc)
+    char_block = ""
+    if char_info:
+        blocks = [char_lookup.format_for_llm(i) for i in char_info]
+        char_block = (
+            "\n\n" + "\n\n".join(blocks)
+            + "\n\n【硬性约束（Anima 2.9B 8步无CFG模式）】"
+            "必须把上述角色的权威 danbooru tag 以及**完整发色、发型、瞳色、标志头饰/发饰、服装标签**全部写进 positive 前半段！"
+            "（如果用户明确要求换装如泳装/便服，则保留发色、发型、瞳色、头饰，仅替换服装。）"
+            "因为底层模型 cfg=1.0 不吃负向词，请在 positive 中把单人 solo、单一构图词、自然手部动作写清楚，不要出现多余或矛盾词汇，严禁使用 NAI 的 :: 权重语法。"
+        )
+        logger.info("[prompt_gen] 直通角色约束：%s",
+                    ", ".join("%s(%s/%s/tags=%d)" % (i["name"], i["work_cn"] or "-", i["gender"], len(i.get("booru_tags") or []))
+                              for i in char_info))
+
+    if analysis:
+        parts = []
+        labels = {
+            "subject": "主体", "count": "数量", "appearance": "外貌",
+            "outfit": "服饰", "expression": "表情", "pose": "动作",
+            "scene": "场景", "lighting": "光线", "composition": "构图",
+            "style": "风格", "orientation": "画幅", "mood": "情绪",
+        }
+        for k, cn in labels.items():
+            v = analysis.get(k)
+            if v and v != "无":
+                parts.append("%s：%s" % (cn, v))
+        structured = "\n".join(parts) if parts else ("原始描述：" + user_desc)
+    else:
+        structured = f"原始中文画面描述：{user_desc}{char_block}"
+        analysis = {}
 
     try:
-        # 同上：改用流式，绕开非流式路径的内容过滤
-        from core import stream_llm
         reply = await stream_llm.stream_chat(
-            system_prompt=("你是 NovelAI 提示词工程师，只输出 JSON。\n\n"
+            system_prompt=("你是二次元图像（Anima 2.9B / Danbooru）提示词工程师，只输出合法 JSON。\n\n"
                            + _COMPILER_FRAME),
             user_message=GENERATE_PROMPT % structured,
-            temperature=0.7, max_tokens=4000,
+            temperature=0.65, max_tokens=4000,
         )
         data = _parse_json(reply)
         if data and data.get("positive"):
@@ -555,7 +580,7 @@ async def build(user_desc: str, analysis: dict | None = None) -> dict:
                 "positive": pos,
                 "negative": neg,
                 "note": str(data.get("note") or "").strip(),
-                "analysis": analysis,
+                "analysis": analysis, "chars": char_info or [],
             }
     except Exception as e:
         logger.warning("[prompt_gen] 提示词生成失败：%s", e)
@@ -842,23 +867,25 @@ def _enforce_character(pos: str, analysis: dict, user_desc: str) -> str:
         except Exception:
             hints = name
 
-        # ── 性别修正 ──
-        if g == "female":
-            if re.search(r"\b1boy\b", out):
-                out = re.sub(r"\b1boy\b", "1girl", out)
-                logger.warning("[prompt_gen] 修正 1boy→1girl（%s 是女性）", name)
-            if "1girl" not in out.lower():
-                out = "1girl, " + out
-            new_out = _MALE_WORDS.sub("", out)
-            if new_out != out:
-                logger.warning("[prompt_gen] 删除男性向词（%s 是女性）", name)
-                out = new_out
-        elif g == "male":
-            if re.search(r"\b1girl\b", out):
-                out = re.sub(r"\b1girl\b", "1boy", out)
-                logger.warning("[prompt_gen] 修正 1girl→1boy（%s 是男性）", name)
-            if "1boy" not in out.lower():
-                out = "1boy, " + out
+        # ── 性别修正（兼容多人构图，不把 2girls 破坏成 1girl, 2girls）──
+        _is_multi = len(infos) > 1 or bool(re.search(r"\b([2-9]girls|[2-9]boys|multiple girls|multiple boys|2people)\b", out, re.I))
+        if not _is_multi:
+            if g == "female":
+                if re.search(r"\b1boy\b", out):
+                    out = re.sub(r"\b1boy\b", "1girl", out)
+                    logger.warning("[prompt_gen] 修正 1boy→1girl（%s 是女性）", name)
+                if "1girl" not in out.lower():
+                    out = "1girl, " + out
+                new_out = _MALE_WORDS.sub("", out)
+                if new_out != out:
+                    logger.warning("[prompt_gen] 删除男性向词（%s 是女性）", name)
+                    out = new_out
+            elif g == "male":
+                if re.search(r"\b1girl\b", out):
+                    out = re.sub(r"\b1girl\b", "1boy", out)
+                    logger.warning("[prompt_gen] 修正 1girl→1boy（%s 是男性）", name)
+                if "1boy" not in out.lower():
+                    out = "1boy, " + out
 
         # ── 种族特征补全（希人的兽耳/尾巴等）──
         try:

@@ -147,11 +147,53 @@ def lookup(char_name: str) -> dict:
     """
     name = (char_name or "").strip()
     out = {"name": name, "work": "", "work_cn": "", "gender": "unknown",
-           "traits": "", "source": ""}
+           "traits": "", "source": "", "danbooru_tag": "", "ref_url": ""}
     if not name:
         return out
 
-    # ① personas 表：拿所属库 → 推断作品
+    # ⓪ 优先读独立视觉档案表 character_visuals（含官方立绘 ref_url + 权威 danbooru_tag + 精准性别）
+    con_v = _connect("bot.db")
+    if con_v:
+        try:
+            vrow = con_v.execute(
+                "SELECT name, work, work_cn, danbooru_tag, gender, ref_url, visual_desc, source "
+                "FROM character_visuals WHERE name = ? "
+                "OR replace(replace(replace(name,'★',''),'•',''),'·','') = ? LIMIT 1",
+                (name, re.sub(r"[★•·「」\s]", "", name)),
+            ).fetchone()
+            if not vrow:
+                # 也尝试通过 personas.nickname 反查主角色名
+                prow = con_v.execute(
+                    "SELECT name FROM personas WHERE nickname LIKE ? LIMIT 1",
+                    ("%" + name + "%",),
+                ).fetchone()
+                if prow:
+                    vrow = con_v.execute(
+                        "SELECT name, work, work_cn, danbooru_tag, gender, ref_url, visual_desc, source "
+                        "FROM character_visuals WHERE name = ? LIMIT 1",
+                        (prow[0],),
+                    ).fetchone()
+            if vrow:
+                out["name"] = vrow[0] or name
+                if vrow[1]:
+                    out["work"] = vrow[1]
+                if vrow[2]:
+                    out["work_cn"] = vrow[2]
+                if vrow[3]:
+                    out["danbooru_tag"] = vrow[3]
+                if vrow[4] in ("female", "male"):
+                    out["gender"] = vrow[4]
+                if vrow[5]:
+                    out["ref_url"] = vrow[5]
+                if vrow[6]:
+                    out["traits"] = vrow[6]
+                out["source"] = "visuals(" + (vrow[7] or "") + ")"
+        except Exception as e:
+            logger.debug("[charlookup] character_visuals 查询失败：%s", e)
+        finally:
+            con_v.close()
+
+    # ① personas 表补充（当视觉档案未命中或缺少特征时）
     con = _connect("bot.db")
     if con:
         try:
@@ -523,3 +565,111 @@ async def lookup_online(char_name: str, base_info: dict | None = None) -> dict:
 
     return info
 
+
+# ══════════════════════════════════════════════════
+# 官方参考图下载与本地缓存（供 Gemini 3.1 Flash Image 高保真绘图）
+# ══════════════════════════════════════════════════
+_REF_DIR = "/opt/qq-roleplay-bot/data/char_refs"
+
+
+def _normalize_ref_bytes(raw: bytes, max_side: int = 1024) -> bytes | None:
+    """将参考图统一转为白底 RGB JPEG（<=1024px，避免透明底被模型误读为黑底，同时加速传输）。"""
+    import io
+    from PIL import Image
+    try:
+        im = Image.open(io.BytesIO(raw))
+        if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+            im = im.convert("RGBA")
+            bg = Image.new("RGB", im.size, (255, 255, 255))
+            bg.paste(im, mask=im.split()[3])
+            im = bg
+        elif im.mode != "RGB":
+            im = im.convert("RGB")
+        w, h = im.size
+        if max(w, h) > max_side:
+            ratio = max_side / float(max(w, h))
+            im = im.resize((max(1, int(w * ratio)), max(1, int(h * ratio))), Image.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=88, optimize=True)
+        out = buf.getvalue()
+        return out if len(out) >= 4000 else None
+    except Exception as e:
+        logger.debug("[charlookup] 参考图处理失败: %s", e)
+        return None
+
+
+async def _find_safebooru_ref_url(char_tag: str) -> str:
+    """库外或无官方立绘的角色，从 Safebooru 取一张单人全年龄清晰立绘/插画作参考。"""
+    import httpx
+    tag = re.sub(r"\s+", "_", (char_tag or "").strip().lower())
+    if not tag or not re.match(r"^[a-z0-9_():!\-\.]+$", tag):
+        return ""
+    q = f"{tag}+solo+rating:general"
+    url = f"https://safebooru.org/index.php?page=dapi&s=post&q=index&json=1&tags={q}&limit=6"
+    try:
+        async with httpx.AsyncClient(timeout=8, headers={"User-Agent": "Mozilla/5.0"}) as cli:
+            r = await cli.get(url)
+            if r.status_code != 200 or not r.text.strip():
+                return ""
+            posts = r.json()
+            if not isinstance(posts, list):
+                return ""
+            for p in posts:
+                tags = str(p.get("tags") or "").lower()
+                if any(bad in tags for bad in ("comic", "4koma", "monochrome", "greyscale", "chibi", "sketch", "multiple_views")):
+                    continue
+                u = p.get("sample_url") or p.get("file_url") or ""
+                if u.startswith("http"):
+                    return u
+    except Exception as e:
+        logger.debug("[charlookup] safebooru ref 查询失败: %s", e)
+    return ""
+
+
+async def get_ref_image(info: dict) -> tuple[bytes, str] | None:
+    """获取角色的参考图字节 (jpeg_bytes, 'image/jpeg')，带本地磁盘缓存。"""
+    import hashlib, os, httpx
+    if not info:
+        return None
+    name = (info.get("name") or "").strip()
+    if not name:
+        return None
+
+    os.makedirs(_REF_DIR, exist_ok=True)
+    key_hash = hashlib.sha1(name.encode("utf-8")).hexdigest()[:16]
+    cache_file = os.path.join(_REF_DIR, f"{key_hash}.jpg")
+    if os.path.isfile(cache_file) and os.path.getsize(cache_file) >= 4000:
+        try:
+            with open(cache_file, "rb") as f:
+                return f.read(), "image/jpeg"
+        except Exception:
+            pass
+
+    ref_url = (info.get("ref_url") or "").strip()
+    if not ref_url:
+        cand = info.get("booru_tag") or info.get("danbooru_tag") or ""
+        if not cand:
+            en = _to_romaji_hint(name)
+            if en and re.match(r"^[A-Za-z0-9 _\-\.]+$", en):
+                cand = f"{en} ({info['work']})" if info.get("work") else en
+        if cand:
+            ref_url = await _find_safebooru_ref_url(cand)
+
+    if not ref_url:
+        return None
+
+    try:
+        async with httpx.AsyncClient(timeout=15, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as cli:
+            r = await cli.get(ref_url)
+            if r.status_code != 200 or len(r.content) < 4000:
+                return None
+            jpg = _normalize_ref_bytes(r.content, max_side=1024)
+            if not jpg:
+                return None
+            with open(cache_file, "wb") as f:
+                f.write(jpg)
+            logger.info("[charlookup] 已缓存角色参考图: %s (%d KB)", name, len(jpg) // 1024)
+            return jpg, "image/jpeg"
+    except Exception as e:
+        logger.debug("[charlookup] 下载参考图失败 %s: %s", name, e)
+        return None

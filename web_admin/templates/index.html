@@ -330,8 +330,10 @@
               <div class="form-group">
                 <label>生图引擎</label>
                 <select id="set-draw-engine">
-                  <option value="latent">Latent（NovelAI 系 · 画质好 · 无频率限制）</option>
-                  <option value="pollinations">Pollinations（免费 · 45 秒限流 · 有水位印）</option>
+                  <option value="auto">智能双引擎（全年龄走 Gemini 3.1+官方参考图，NSFW/拒出自动切 Anima）</option>
+                  <option value="gemini">仅 Gemini 3.1 Flash Image（高还原参考图模式）</option>
+                  <option value="latent">Latent（Anima-2.9B-turbo · 无审查 · 无频率限制）</option>
+                  <option value="pollinations">Pollinations（免费 · 45 秒限流 · 有水印）</option>
                 </select>
                 <small class="muted">latent 需要有效的 API Key（见下）。</small>
               </div>

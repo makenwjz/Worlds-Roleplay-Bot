@@ -54,18 +54,23 @@ DEFAULT_MODEL = "Anima-2.9B-int8-turbo-merged"
 # 旧模型 — 听话（安全词有效），但 CFG 5.0 会过曝发硬
 #
 # 按内容分级自动切换：露骨用 Anima，正常用旧模型
+# 2026-12-05 实测拆包 PNG ComfyUI 元数据确认：
+# latent.moe 后端无论传什么 model/steps/cfg，均统一运行：
+#   UNet=Anima-2.9B-int8-turbo-merged + CLIP=miaomiaoHarem_anima8Step10_txt + VAE=qwen_image_vae
+#   KSampler 锁死 steps=8, cfg=1.0, sampler=euler, scheduler=sgm_uniform
+# 因此不再伪装 NAI 4.5（避免塞入 location / 0.8::artist:: 等毒化 Anima 的语法）。
 _MODEL_PROFILES = {
     "nsfw": {
         "model": "Anima-2.9B-int8-turbo-merged",
-        "steps": 12, "scale": 1.0, "sampler": "euler",
+        "steps": 10, "scale": 1.0, "sampler": "euler",
     },
     "suggestive": {
         "model": "Anima-2.9B-int8-turbo-merged",
-        "steps": 12, "scale": 1.0, "sampler": "euler",
+        "steps": 10, "scale": 1.0, "sampler": "euler",
     },
     "safe": {
-        "model": "nai-diffusion-4-5-full",
-        "steps": 28, "scale": 5.0, "sampler": "k_euler_ancestral",
+        "model": "Anima-2.9B-int8-turbo-merged",
+        "steps": 10, "scale": 1.0, "sampler": "euler",
     },
 }
 
@@ -240,8 +245,11 @@ DEFAULT_UNDESIRED_BY_MODEL = {
 
 # Anima 不是 NAI 官方模型，两个插件都没覆盖。
 # 用 4.5-full 的官方值最接近（同为动漫向），后续可实测调整。
-_ANIMA_QUALITY = "location, very aesthetic, masterpiece, no text"
-_ANIMA_UNDESIRED = DEFAULT_UNDESIRED_BY_MODEL["nai-diffusion-4-5-full"]
+_ANIMA_QUALITY = "masterpiece, best quality, very aesthetic, absurdres"
+_ANIMA_UNDESIRED = (
+    "worst quality, low quality, lowres, blurry, bad anatomy, bad hands, "
+    "extra fingers, missing fingers, watermark, signature, text, logo"
+)
 
 
 def _ensure_quality_tags(pos: str, model: str) -> str:
@@ -271,9 +279,8 @@ def quality_for_model(model: str) -> str:
     base = QUALITY_TAGS_BY_MODEL.get(m)
     if not base:
         if "anima" in m.lower():
-            base = _ANIMA_QUALITY
-        else:
-            base = QUALITY_TAGS_BY_MODEL["nai-diffusion-4-5-full"]
+            return _ANIMA_QUALITY
+        base = QUALITY_TAGS_BY_MODEL["nai-diffusion-4-5-full"]
     return base + ", " + _DETAIL_BOOST
 
 
@@ -403,10 +410,8 @@ async def generate(positive: str, negative: str = "",
     if not seed:
         seed = random.randint(1, 2**31 - 1)
 
-    # 按模型适配画师语法：NAI 4.5/5 不认 Anima 的 (@artist:0.8)，转为标准 artist:xxx 语法
-    if _model.startswith(("nai-diffusion-4", "nai-diffusion-5")):
-        pos = re.sub(r"\(@([^:()]+):([0-9.]+)\)", lambda m: f"{m.group(2)}::artist:{m.group(1).strip()}::", pos)
-        pos = re.sub(r"@([a-zA-Z0-9_ ()\-]+)", r"artist:\1", pos)
+    # Anima/ComfyUI 原生支持 (@artist:0.8) 与 (tag:1.2)，仅过滤 NAI 双冒号残留
+    pos = re.sub(r"([0-9.]+)::([^:]+)::", r"(\2:\1)", pos)
     # 按模型追加官方质量词（2026-11-07）
     pos = _ensure_quality_tags(pos, _model)
 
@@ -423,7 +428,7 @@ async def generate(positive: str, negative: str = "",
             "n_samples": 1,
             "seed": int(seed),
             "ucPreset": 0,
-            "qualityToggle": True,
+            "qualityToggle": False,
             "negative_prompt": neg,
         },
     }

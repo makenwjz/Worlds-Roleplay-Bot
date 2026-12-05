@@ -39,7 +39,7 @@ from nonebot import on_message
 from nonebot.adapters.onebot.v11 import Bot, GroupMessageEvent, MessageEvent, MessageSegment
 from nonebot.rule import Rule, to_me
 
-from core import latent_draw, pollinations_draw, prompt_gen, database, draw_censor
+from core import latent_draw, gemini_draw, pollinations_draw, prompt_gen, char_lookup, database, draw_censor
 
 logger = logging.getLogger("draw")
 
@@ -255,7 +255,7 @@ async def _publish_to_image_site(img_bytes: bytes, positive: str, negative: str,
 
 
 # ── 压图（仅用于展示预览，不用于 ZIP 内原图）────────
-def _compress_image(data: bytes, max_side: int = 1280, quality: int = 88) -> bytes:
+def _compress_image(data: bytes, max_side: int = 1440, quality: int = 90) -> bytes:
     """压缩图片（发给聊天窗口预览用）。"""
     try:
         from PIL import Image
@@ -316,33 +316,50 @@ def _merge_negative(base: str, extra: str) -> str:
     return ", ".join(out)
 
 
-async def _build_prompts(user_desc: str) -> dict | None:
-    """分析需求 → 生成正负提示词组。
+_LAST_DRAW: dict[str, dict] = {}
 
-    ═══ 2026-11-01 18:00 修订 ═══
-    之前按分级分流：nsfw 直接走本地词表。那是**流式破限成功之前**的策略 ——
-    当时 LLM 调不动，只能靠词表。
 
-    但 17:32 已实测确认「流式 + 破限词」能正常生成成人向提示词
-    （6/6 成功，标签带权重、有场景构图细节）。旧分流成了瓶颈：
-    用户描述的「一手提裙角」「半脱」「床边」全被词表丢掉了。
+def _sid(event: MessageEvent) -> str:
+    if isinstance(event, GroupMessageEvent):
+        return f"group_{event.group_id}"
+    return f"private_{event.user_id}"
 
-    所以现在统一：**所有内容都先走 LLM 流式**，失败才退回本地词表。
-    分级只决定「发图还是发图站」，不决定「怎么生成提示词」。
-    """
-    # ① 主路径：LLM 流式（对成人向同样有效，破限词已就位）
+
+async def _prepare_chars(user_desc: str) -> tuple[list[dict], list[tuple[str, bytes, str]]]:
+    """查全库角色视觉档案 + 联网补全 + 并发拉取/缓存官方参考图（最多 2 张）。"""
+    chars = prompt_gen._find_characters(user_desc)
+    if not chars:
+        return [], []
     try:
-        analysis = await prompt_gen.analyze(user_desc)
-        result = await prompt_gen.build(user_desc, analysis)
+        chars = list(await asyncio.gather(*(
+            char_lookup.lookup_online(i["name"], i) for i in chars
+        )))
+    except Exception as e:
+        logger.debug("[draw] 角色联网补全失败（忽略）：%s", e)
+
+    refs: list[tuple[str, bytes, str]] = []
+    try:
+        got = await asyncio.gather(*(char_lookup.get_ref_image(c) for c in chars[:2]), return_exceptions=True)
+        for ch, res in zip(chars[:2], got):
+            if isinstance(res, tuple) and res[0]:
+                refs.append((ch.get("name") or "角色", res[0], res[1]))
+    except Exception as e:
+        logger.debug("[draw] 参考图拉取失败（忽略）：%s", e)
+    return chars, refs
+
+
+async def _build_prompts(user_desc: str, chars: list[dict] | None = None) -> dict | None:
+    """单步流式 LLM 生成 Anima 2.9B 正负提示词，失败退回本地词表。"""
+    try:
+        result = await prompt_gen.build(user_desc, analysis=None, char_info=chars)
         if result and result.get("positive"):
-            logger.warning("[draw] 提示词已生成（LLM流式，正 %d / 负 %d 字）",
+            logger.warning("[draw] Anima 提示词已生成（单步流式，正 %d / 负 %d 字）",
                            len(result["positive"]), len(result["negative"]))
             return result
         logger.warning("[draw] LLM 返回空，准备兜底")
     except Exception as e:
         logger.warning("[draw] 提示词生成失败：%s", e)
 
-    # ④ LLM 失败 → 本地词表兜底
     logger.warning("[draw] LLM 生成失败，退回本地词表")
     try:
         result = prompt_gen.build_local(user_desc)
@@ -355,26 +372,28 @@ async def _build_prompts(user_desc: str) -> dict | None:
 
 # ── 命令拦截 ──────────────────────────────────────
 _DRAW_PREFIXES = ("画：", "画:")
-# 2026-11-06：加「正面提示词」「提示词」等别名
-# （用户实际打过「正面提示词：」，但原来只认「正向」，没匹配上）
+_GEMINI_PREFIXES = ("精画：", "精画:", "参考画：", "参考画:")
+_ANIMA_PREFIXES = ("自由画：", "自由画:", "Anima画：", "Anima画:", "anima画：", "anima画:")
 _RAW_PREFIXES = ("正向提示词：", "正向提示词:",
                  "正面提示词：", "正面提示词:",
                  "正向词：", "正向词:")
+_INFO_CMDS = ("画图信息", "上次画图", "画图提示词")
 
 
 def _is_draw_cmd(event: MessageEvent) -> bool:
     text = event.get_plaintext().strip()
-    return (any(text.startswith(p) for p in _DRAW_PREFIXES)
-            or any(text.startswith(p) for p in _RAW_PREFIXES))
+    if text in _INFO_CMDS:
+        return True
+    return (
+        any(text.startswith(p) for p in _DRAW_PREFIXES)
+        or any(text.startswith(p) for p in _GEMINI_PREFIXES)
+        or any(text.startswith(p) for p in _ANIMA_PREFIXES)
+        or any(text.startswith(p) for p in _RAW_PREFIXES)
+    )
 
 
 async def _safe_send(msg, label: str = "") -> bool:
-    """发送提示消息，失败不抛异常。
-
-    2026-11-05：QQ 风控会返回 result=120 拒绝发送。
-    这类失败不该中断出图流程 —— 提示消息发不出去顶多用户看不到进度，
-    但图还是要画出来的。
-    """
+    """发送提示消息，失败不抛异常。"""
     try:
         await draw_cmd.send(msg)
         return True
@@ -394,31 +413,69 @@ draw_cmd = on_message(rule=to_me() & Rule(_is_draw_cmd), priority=98, block=True
 async def _handle_draw(bot: Bot, event: MessageEvent):
     text = event.get_plaintext().strip()
 
-    # ═══ 模式判断 ═══
-    is_raw = any(text.startswith(p) for p in _RAW_PREFIXES)
-    if is_raw:
+    # 查看上次画图信息
+    if text in _INFO_CMDS:
+        info = _LAST_DRAW.get(_sid(event))
+        if not info:
+            await draw_cmd.finish("这个聊天里最近还没有画过图哦~")
+        refs_str = "、".join(info.get("refs") or []) or "无"
+        msg = (
+            f"【最近一次生图信息】\n"
+            f"时间：{info.get('time','')}\n"
+            f"引擎：{info.get('engine','')}（{info.get('model','')}）\n"
+            f"参考立绘：{refs_str}\n"
+            f"分级：{info.get('level','')} | 尺寸：{info.get('size','')}\n"
+            f"实际提示词：\n{info.get('prompt','')[:650]}"
+        )
+        await draw_cmd.finish(msg)
+
+    # 1) 英文正向词直出（Anima）
+    if any(text.startswith(p) for p in _RAW_PREFIXES):
         prefix = next(p for p in _RAW_PREFIXES if text.startswith(p))
         raw_prompt = text[len(prefix):].strip()
         if not raw_prompt:
             await draw_cmd.finish(
                 "用法：@机器人 正向提示词：<英文提示词>\n"
-                "例如：@机器人 正向提示词：1girl, silver hair, kimono, cherry blossom, masterpiece\n"
-                "（这个模式不走 AI，直接把提示词拿去出图）")
-        return await _run(bot, event, raw_prompt, is_raw=True)
+                "例如：@机器人 正向提示词：1girl, silver hair, kimono, cherry blossom, masterpiece"
+            )
+        return await _run(bot, event, raw_prompt, is_raw=True, force_engine="latent")
 
+    # 2) 手动强制精画（Gemini 3.1 + 官方参考图）
+    if any(text.startswith(p) for p in _GEMINI_PREFIXES):
+        prefix = next(p for p in _GEMINI_PREFIXES if text.startswith(p))
+        desc = text[len(prefix):].strip()
+        if not desc:
+            await draw_cmd.finish("用法：@机器人 精画：<中文描述>（强制使用 Gemini 3.1 + 官方立绘参考图）")
+        return await _run(bot, event, desc, is_raw=False, force_engine="gemini")
+
+    # 3) 手动强制自由画（Anima 2.9B）
+    if any(text.startswith(p) for p in _ANIMA_PREFIXES):
+        prefix = next(p for p in _ANIMA_PREFIXES if text.startswith(p))
+        desc = text[len(prefix):].strip()
+        if not desc:
+            await draw_cmd.finish("用法：@机器人 自由画：<中文描述>（强制使用 Anima 2.9B 引擎）")
+        return await _run(bot, event, desc, is_raw=False, force_engine="latent")
+
+    # 4) 默认智能双引擎
     prefix = next(p for p in _DRAW_PREFIXES if text.startswith(p))
     desc = text[len(prefix):].strip()
     if not desc:
         await draw_cmd.finish(
             "用法：\n"
-            "　@机器人 画：<中文描述>　　　　（AI 分析后出图）\n"
+            "　@机器人 画：<中文描述>　　　　（智能双引擎：日常走 Gemini 参考图，成人向走 Anima）\n"
+            "　@机器人 精画：<中文描述>　　　（强制 Gemini 3.1 + 官方立绘高还原）\n"
+            "　@机器人 自由画：<中文描述>　　（强制 Anima 2.9B 二次元模型）\n"
             "　@机器人 正向提示词：<英文>　　（跳过 AI 直接出图）\n"
-            "例如：@机器人 画：银发少女站在樱花树下")
-    return await _run(bot, event, desc, is_raw=False)
+            "　@机器人 画图信息　　　　　　　（查看上次所用引擎与提示词）"
+        )
+    return await _run(bot, event, desc, is_raw=False, force_engine="")
 
 
-async def _run(bot: Bot, event: MessageEvent, desc: str, is_raw: bool):
-    """统一的生图流程。is_raw=True 时跳过 AI 分析。"""
+async def _run(bot: Bot, event: MessageEvent, desc: str, is_raw: bool, force_engine: str = ""):
+    """统一的智能双引擎生图流程：
+      - auto（默认）：safe/suggestive 优先 Gemini 3.1 + 官方立绘参考图（拒出自动降级 Anima 2.9B）；
+                     nsfw 与英文正向词直出直接走 Anima 2.9B。
+    """
     limit_err = await _check_limits()
     if limit_err == "4":
         await draw_cmd.finish(f"今日生图已达上限（{await _daily_limit()} 张），明天再来~")
@@ -426,131 +483,156 @@ async def _run(bot: Bot, event: MessageEvent, desc: str, is_raw: bool):
         await draw_cmd.finish("当前同时生图的请求已满（2 个），稍后再试~")
 
     try:
-        # ═══ 提示词 ═══
+        cfg_engine = (await database.get_setting("draw_engine", "auto") or "auto").strip().lower()
+        pre_level, pre_matched = draw_censor.classify(desc if is_raw else "", original="" if is_raw else desc)
+
         if is_raw:
-            positive = desc
-            negative = latent_draw.QUALITY_NEG
-            note = "（用户直接提供的提示词，未经 AI 改写）"
-            analysis = {}
+            chosen = "latent"
+        elif force_engine:
+            chosen = force_engine
+        elif cfg_engine == "pollinations":
+            chosen = "pollinations"
+        elif cfg_engine == "latent":
+            chosen = "latent"
+        elif cfg_engine == "gemini":
+            chosen = "gemini"
         else:
-            prompts = await _build_prompts(desc)
-            if not prompts:
-                try:
-                    await draw_cmd.send(MessageSegment.image(_gif_url(1)))
-                except Exception:
-                    await _safe_send("提示词生成失败", "失败提示")
-                return
-            positive = prompts["positive"]
-            note = prompts.get("note") or ""
-            analysis = prompts.get("analysis") or {}
+            # auto 智能路由：显式成人向直走 Anima，其余优先 Gemini 参考图
+            chosen = "latent" if pre_level == "nsfw" else "gemini"
 
-            # ═══ 负向提示词（2026-11-07 改）═══
-            # 原来：固定串 + AI 负向词只写进 note（等于扔了）
-            # 现在：固定串 + AI 的针对性排除（去重合并）
-            #   例如画风景时 AI 会给 "1girl, 1boy, people, humans"
-            #   画单人时给 "multiple girls, multiple boys, crowd"
-            # 用户要求：负向不要 nsfw 相关词（QUALITY_NEG 里已无）
-            _ai_neg = (prompts.get("negative") or "").strip()
-            negative = _merge_negative(latent_draw.QUALITY_NEG, _ai_neg)
-            if _ai_neg:
-                note = (note + " | 已合并 AI 负向词").strip(" |")
-
-        logger.info("[draw] 正向：%s", positive[:200])
-
-        # ═══ 画图中提示（失败不影响出图）═══
-        # 2026-11-05 修：原来 except 里又 send 一次，第二次失败直接崩。
+        # 尽早发「正在画图」动图，减少用户等待焦虑
         if not await _safe_send(MessageSegment.image(_gif_url(2)), "2.gif"):
             await _safe_send("开始画图……", "文字提示")
 
-        # ═══ 内容分级（2026-11-07 移到出图之前）═══
-        # 必须先分级再出图 —— 因为分级决定用哪个模型（双模型切换）。
-        # 2026-11-06 的 bug：这里原来在出图之后，导致 `level` 未定义就传进 generate()。
-        #
-        # 2026-11-01 修：**同时检查用户原始输入**。
-        # 之前只查 LLM 改写后的英文，中文露骨请求被改写成干净英文后漏判，
-        # 导致成人向内容直接在群里发图（用户实际遇到的 bug）。
-        level, matched = draw_censor.classify(positive, original=desc)
-        logger.warning("[draw] 分级=%s（命中 %s）| 原文前40字：%s",
-                       level, matched or "无", (desc or "")[:40])
+        chars: list[dict] = []
+        refs: list[tuple[str, bytes, str]] = []
+        if not is_raw:
+            chars, refs = await _prepare_chars(desc)
 
-        # ═══ 出图 ═══
-        engine = (await database.get_setting("draw_engine", "latent") or "latent").strip().lower()
-        if engine == "pollinations":
-            w, h = pollinations_draw.pick_size(desc + " " + positive)
-            img_bytes = await pollinations_draw.generate(positive, seed=0, width=w, height=h)
-        else:
-            w, h = latent_draw.pick_size(desc + " " + positive)
-            img_bytes = await latent_draw.generate(positive, negative, width=w, height=h, level=level)
+        img_bytes: bytes | None = None
+        used_engine = chosen
+        used_model = ""
+        positive = ""
+        negative = ""
+        note = ""
+        analysis: dict = {}
+        level, matched = pre_level, pre_matched
+        w, h = 0, 0
 
-        logger.info("[draw] 出图 %d 字节（引擎 %s，%dx%d）", len(img_bytes), engine, w, h)
+        # ═══ 引擎 A：Gemini 3.1 Flash Image + 官方立绘参考图 ═══
+        if chosen == "gemini":
+            try:
+                img_bytes, positive = await gemini_draw.generate(
+                    desc, chars=chars, ref_images=refs
+                )
+                used_engine = "gemini"
+                used_model = (await database.get_setting("gemini_draw_model", "") or gemini_draw.DEFAULT_MODEL).strip()
+                note = f"Gemini 参考图模式（参考立绘：{', '.join(r[0] for r in refs) or '无'}）"
+                try:
+                    from PIL import Image as _PILImg
+                    _im = _PILImg.open(io.BytesIO(img_bytes))
+                    w, h = _im.size
+                except Exception:
+                    w, h = 0, 0
+                logger.warning("[draw] Gemini 出图成功：%d KB (%dx%d, refs=%d) | 原文：%s",
+                               len(img_bytes) // 1024, w, h, len(refs), desc[:40])
+            except Exception as ge:
+                logger.warning("[draw] Gemini 拒出/失败（%s），自动降级 Anima 2.9B", str(ge)[:120])
+                if force_engine == "gemini":
+                    await _safe_send(f"Gemini 精画未能生成（{str(ge)[:60]}），已自动改用 Anima 引擎重画……", "降级提示")
+                chosen = "latent"
 
-        # ═══ 打包 ═══
+        # ═══ 引擎 B：Anima 2.9B (latent.moe) / Pollinations ═══
+        if img_bytes is None:
+            if is_raw:
+                positive = desc
+                negative = latent_draw.undesired_for_model(latent_draw.DEFAULT_MODEL)
+                note = "（用户直接提供的提示词，未经 AI 改写）"
+            else:
+                prompts = await _build_prompts(desc, chars=chars)
+                if not prompts:
+                    try:
+                        await draw_cmd.send(MessageSegment.image(_gif_url(1)))
+                    except Exception:
+                        await _safe_send("提示词生成失败", "失败提示")
+                    return
+                positive = prompts["positive"]
+                note = prompts.get("note") or ""
+                analysis = prompts.get("analysis") or {}
+                _ai_neg = (prompts.get("negative") or "").strip()
+                # 使用精简的 Anima 负向词，不再硬塞 858 字旧版 QUALITY_NEG
+                negative = _merge_negative(latent_draw.undesired_for_model(latent_draw.DEFAULT_MODEL), _ai_neg)
+
+            level, matched = draw_censor.classify(positive, original=desc)
+            logger.warning("[draw] Anima 分级=%s（命中 %s）| 正向前120字：%s",
+                           level, matched or "无", positive[:120])
+
+            if chosen == "pollinations":
+                w, h = pollinations_draw.pick_size(desc + " " + positive)
+                img_bytes = await pollinations_draw.generate(positive, seed=0, width=w, height=h)
+                used_engine = "pollinations"
+                used_model = "sana"
+            else:
+                w, h = latent_draw.pick_size(desc + " " + positive)
+                img_bytes = await latent_draw.generate(positive, negative, width=w, height=h, level=level)
+                used_engine = "latent"
+                used_model = latent_draw.DEFAULT_MODEL
+
+            logger.info("[draw] 出图 %d KB（引擎 %s, %dx%d）", len(img_bytes) // 1024, used_engine, w, h)
+
+        # 记录本次画图信息供 @机器人 画图信息 查询
+        _LAST_DRAW[_sid(event)] = {
+            "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "engine": used_engine,
+            "model": used_model,
+            "refs": [r[0] for r in refs] if used_engine == "gemini" else [],
+            "size": f"{w}x{h}" if w and h else "自动",
+            "level": f"{level}（{draw_censor.LEVEL_CN.get(level, level)}）",
+            "prompt": positive,
+        }
+
         meta = {
             "生成时间": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "模式": "直接提示词" if is_raw else "AI 分析",
+            "模式": "直接提示词" if is_raw else f"{used_engine} ({used_model})",
             "原始输入": desc[:200],
-            "引擎": engine,
-            "尺寸": "%dx%d" % (w, h),
-            "内容分级": "%s（%s）" % (level, draw_censor.LEVEL_CN.get(level, level)),
+            "引擎": used_engine,
+            "参考立绘": ", ".join(r[0] for r in refs) if (used_engine == "gemini" and refs) else "无",
+            "尺寸": f"{w}x{h}" if w and h else "自动",
+            "内容分级": f"{level}（{draw_censor.LEVEL_CN.get(level, level)}）",
             "说明": note,
         }
         if matched:
             meta["命中标签"] = ", ".join(matched)
-        if analysis:
-            # 把 AI 拆解的字段也写进去，方便调参
-            cn = {"subject": "主体", "count": "数量", "appearance": "外貌",
-                  "outfit": "服饰", "expression": "表情", "pose": "动作",
-                  "scene": "场景", "lighting": "光线", "composition": "构图",
-                  "style": "风格", "orientation": "画幅", "mood": "情绪"}
-            for k, v in analysis.items():
-                if v and v != "无":
-                    meta[cn.get(k, k)] = str(v)[:80]
 
         zip_bytes = _build_zip(img_bytes, positive, negative, meta)
 
         # ═══ 按分级决定发送方式 ═══
-        # nsfw（成人向）→ 压缩包（避免群里直接露骨）
-        # safe/suggestive → 直接发图
         if draw_censor.should_send_as_zip(level):
-            # ═══ 成人向：发图站链接（2026-11-01 改）════
-            # 压缩包在 QQ 群里「点击下载提示失效」，不可靠。
-            # 改为存到独立图站，群里只发短链接，点开直接看。
             site_url = await _publish_to_image_site(
                 img_bytes, positive, negative, desc, level, meta)
-
             if site_url:
-                # 2026-11-01 19:20：用户要求不发链接，只回一句已生成
                 try:
                     await draw_cmd.send("图片已生成")
                     logger.warning("[draw] 成人向内容已存图站（不发链接）")
                 except Exception as e:
                     logger.warning("[draw] 提示发送失败：%s", e)
             else:
-                # 图站失败 → 退回压缩包
                 ts = time.strftime("%m%d_%H%M%S")
                 ok = await _send_zip(bot, event, zip_bytes, "生图_%s.zip" % ts)
-                if ok:
-                    logger.warning("[draw] 图站失败，已退回压缩包")
-                else:
-                    # 都失败 → 只发文字，绝不直接发原图
+                if not ok:
                     try:
-                        await draw_cmd.send(
-                            "（成人向内容）发送失败，请稍后重试。\n提示词：\n"
-                            + positive[:600])
-                        logger.warning("[draw] 图站+压缩包都失败，已退回文字")
-                    except Exception as e:
-                        logger.warning("[draw] 退回文字也失败：%s", e)
+                        await draw_cmd.send("（成人向内容）发送失败，请稍后重试。\n提示词：\n" + positive[:600])
+                    except Exception:
+                        pass
         else:
-            # 全年龄 / 轻度暗示 → 直接发图
             try:
                 small = _compress_image(img_bytes)
                 await draw_cmd.send(MessageSegment.image(io.BytesIO(small)))
-                logger.info("[draw] 直接发图 %d 字节（分级 %s）", len(small), level)
+                logger.info("[draw] 直接发图 %d KB（引擎 %s，分级 %s）", len(small) // 1024, used_engine, level)
             except Exception as send_err:
                 if _is_send_timeout(send_err):
                     logger.warning("[draw] 发图超时（可能已发出）：%s", send_err)
                 else:
-                    # 发图失败 → 退回压缩包（至少内容能送达）
                     logger.warning("[draw] 发图失败（%s），改发压缩包", send_err)
                     ts = time.strftime("%m%d_%H%M%S")
                     await _send_zip(bot, event, zip_bytes, "生图_%s.zip" % ts)
