@@ -258,7 +258,7 @@ GENERATE_PROMPT = """你是 NovelAI 图像提示词工程师。根据结构化�
 1. **必须是英文 danbooru 标签风格**，逗号分隔
 2. **顺序很重要**（越前权重越高）：
    质量词 → 主体数量 → 主体特征 → 服饰 → 动作表情 → 场景 → 光线 → 构图
-3. 角色是知名作品角色时，用官方格式：`furina (genshin impact)`
+3. **角色特征双锚定（最关键）**：有权威角色 tag 时必须原样写出（如 `seed (zenless zone zero)`），**同时必须显式写出该角色的发色、发型、瞳色、标志发饰/呆毛/兽耳/配饰与服饰 tag**（严禁只写角色名省掉外貌，否则模型极易画歪！）。若用户要求换装（如泳装/便服/海边），则保留发色/发型/瞳色/标志头饰，仅替换服装。
 4. 描述越具体越好：不要只写 `blue eyes`，要写 `blue eyes, long eyelashes, detailed eyes`
 5. 可以适度用权重语法：重要的用 `(tag:1.2)`，次要的用 `(tag:0.8)`
 6. **不要写质量词**（如 `masterpiece, best quality, absurdres`）——
@@ -790,29 +790,55 @@ def _enforce_character(pos: str, analysis: dict, user_desc: str) -> str:
     if not infos:
         return pos
 
-    # ── 先删掉 LLM 幻觉出来的其他角色 tag ──
+    # ── 先删掉 LLM 幻觉出来的其他角色 tag（保留目标角色的权威英文名 / danbooru_tag / 拼音）──
     keep = []
+    has_en_anchor = False
     for info in infos:
-        if info.get("name"):
-            keep.append(info["name"])
+        nm = info.get("name") or ""
+        if nm:
+            keep.append(nm)
+        for tk in (info.get("danbooru_tag") or "", info.get("booru_tag") or "", char_lookup._to_romaji_hint(nm)):
+            tk = tk.strip()
+            if not tk:
+                continue
+            bare = tk.split("(")[0].strip()
+            if bare and re.search(r"[a-zA-Z]{2,}", bare):
+                keep.append(bare)
+                has_en_anchor = True
         try:
-            keep.append(char_lookup._to_romaji_hint(info.get("name") or ""))
+            from pypinyin import lazy_pinyin
+            py_full = " ".join(p for p in lazy_pinyin(nm) if p.isalpha())
+            if py_full:
+                keep.append(py_full)
+                keep.append(py_full.replace(" ", ""))
+                has_en_anchor = True
         except Exception:
             pass
-    # 加上常见变体（中文别号）
     if any("赛维里安" in k or "severian" in k.lower() for k in keep):
         keep += ["赛维里安", "severian lowell", "塞维里安"]
     if any("菲欧妮" in k or "fione" in k.lower() for k in keep):
         keep += ["菲欧妮", "fione lephaela"]
-    pos = _strip_foreign_char_tags(pos, keep)
+    if any("芙罗拉" in k or "席德" in k or "seed" in k.lower() for k in keep):
+        keep += ["seed", "flora"]
+        has_en_anchor = True
+    # 只有在确定了目标角色英文名锚点时才剔除外来角色 tag，避免误删目标角色本人！
+    if has_en_anchor:
+        pos = _strip_foreign_char_tags(pos, keep)
 
     out = pos
     for info in infos:
         g = info.get("gender")
         work = info.get("work")
         name = info.get("name") or ""
+        dtag = (info.get("danbooru_tag") or "").strip()
+        if dtag and dtag.lower() not in out.lower():
+            # 权威 danbooru_tag 不在正向词里时，插到人数 tag 之后以锚定角色身份
+            parts_t = [t.strip() for t in out.split(",") if t.strip()]
+            ins_at = 2 if len(parts_t) >= 2 and parts_t[0].lower() in ("1girl", "1boy", "2girls", "2boys") else 0
+            parts_t.insert(ins_at, dtag)
+            out = ", ".join(parts_t)
         try:
-            hints = char_lookup._to_romaji_hint(name)
+            hints = (dtag.split("(")[0].strip() if dtag else "") or char_lookup._to_romaji_hint(name)
         except Exception:
             hints = name
 

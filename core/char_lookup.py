@@ -177,7 +177,13 @@ def lookup(char_name: str) -> dict:
                     out["work_cn"] = lib
                 if gender and gender.lower() in ("female", "male"):
                     out["gender"] = gender.lower()
-                # 从精炼后的 system_prompt 中优先抽取外貌/服饰特征句
+                # ① 读取人设卡里显式标注的 danbooru tag（76+ 角色自带权威标签）
+                md = re.search(r"danbooru\s*tag\s*[:：]\s*([^\n]+)", sprompt, re.I)
+                if md:
+                    dtag = md.group(1).strip()
+                    if dtag and dtag.lower() not in ("无", "none", "n/a", "-") and re.search(r"[a-zA-Z]{2,}", dtag):
+                        out["danbooru_tag"] = dtag
+                # ② 优先抽取【外貌特征】整段或含发色/瞳色/服饰关键词的句子
                 vis = _extract_visual_traits(sprompt)
                 if vis:
                     out["traits"] = vis
@@ -228,11 +234,10 @@ def lookup(char_name: str) -> dict:
                             out["gender"] = "male"
                             out["source"] += "+corpus"
                     if not out["traits"]:
-                        # 抽第一段有实质内容的文字当特征
-                        clean = re.sub(r"[「」\n【】]", " ", text)
-                        clean = re.sub(r"\s+", " ", clean).strip()
-                        if len(clean) > 30:
-                            out["traits"] = clean[:300]
+                        # 仅提取包含外貌/服饰关键词的真实视觉描写，避免把纯台词当成外貌特征
+                        vis_c = _extract_visual_traits(text, max_chars=280)
+                        if vis_c:
+                            out["traits"] = vis_c
                             out["source"] += "+traits"
             except Exception as e:
                 logger.debug("[charlookup] %s 查询失败：%s", db, e)
@@ -269,7 +274,9 @@ def format_for_llm(info: dict) -> str:
         return ""
     lines = ["【角色已知信息（务必遵守，不要自行猜测）】",
              "角色名：%s" % info["name"]]
-    if info.get("work_cn"):
+    if info.get("danbooru_tag"):
+        lines.append("→ 权威 danbooru 角色 tag（必须原样保留）：`%s`" % info["danbooru_tag"])
+    elif info.get("work_cn"):
         lines.append("作品：%s（%s）" % (info["work_cn"], info["work"]))
         lines.append("→ danbooru 角色 tag 必须写成：`%s (%s)`"
                      % (_to_romaji_hint(info["name"]), info["work"]))
@@ -300,7 +307,7 @@ def _to_romaji_hint(cn_name: str) -> str:
         "塞维里安": "severian lowell", "蕾米埃尔·丹": "remiel dan",
         "克拉蕾": "clara", "洛克茜": "roxy", "希格莉德": "sigrid",
         "维琳娜": "velina", "挽昼": "wanzhou", "休琪": "xiuqi",
-        "佩洛伊斯": "pelois", "「席德」": "seed", "11号": "soldier 11",
+        "佩洛伊斯": "pelois", "「席德」": "seed", "席德": "seed", "芙罗拉": "seed", "11号": "soldier 11",
         "叶瞬光": "ye shunguang", "安比·德玛拉": "anby demara",
         "星见雅": "hoshimi miyabi", "雅": "hoshimi miyabi",
         "朱鸢": "zhu yuan", "可琳·威克斯": "corin wickes",
@@ -353,6 +360,11 @@ _BOORU_NOISE = {
     "artist_name", "signature", "watermark", "comic", "4koma", "monochrome",
     "greyscale", "chibi", "virtual_youtuber", "genshin_impact", "honkai:_star_rail",
     "zenless_zone_zero", "honkai_impact_3rd", "vocaloid", "bang_dream!",
+    "closed_eyes", "closed_mouth", "one_eye_closed", "wink", "looking_away",
+    "looking_back", "parted_lips", "frown", "happy", "serious", "expressionless",
+    "light_smile", "grin", "shadow", "sunlight", "blurry", "depth_of_field",
+    "from_below", "from_above", "from_side", "profile", "dutch_angle",
+    "english_text", "chinese_text", "japanese_text", "speech_bubble",
 }
 
 
@@ -440,14 +452,19 @@ async def lookup_online(char_name: str, base_info: dict | None = None) -> dict:
 
     updated_cache = {"_ts": now}
 
-    # 1) 尝试 Safebooru 查标准角色外貌 tag
+    # 1) 尝试 Safebooru 查标准角色外貌 tag（优先用人设卡自带的 danbooru_tag！）
+    candidates = []
+    if info.get("danbooru_tag"):
+        candidates.append(info["danbooru_tag"])
     en = _to_romaji_hint(name)
     work = info.get("work") or ""
-    candidates = []
     if en and re.match(r"^[A-Za-z0-9 _\-\.]+$", en):
         if work:
-            candidates.append(f"{en} ({work})")
-        candidates.append(en)
+            c1 = f"{en} ({work})"
+            if c1 not in candidates:
+                candidates.append(c1)
+        if en not in candidates:
+            candidates.append(en)
     for cand in candidates:
         btag, btags = await _fetch_safebooru_tags(cand)
         if btags:
@@ -458,20 +475,25 @@ async def lookup_online(char_name: str, base_info: dict | None = None) -> dict:
             updated_cache["booru_tags"] = btags
             break
 
-    # 2) 若本地外貌特征不足（<100字）或库外角色（无 work/gender），走联网查外貌与性别
-    need_web = (len(info.get("traits") or "") < 100) or (info.get("gender") == "unknown")
+    # 2) 若缺少视觉外貌特征（无 Safebooru 标签且本地外貌不足 80 字）或性别未知，走联网核实
+    has_vis = bool(info.get("booru_tags")) or (len(info.get("traits") or "") >= 80 and bool(_VISUAL_KW.search(info.get("traits") or "")))
+    need_web = (not has_vis) or (info.get("gender") == "unknown")
     if need_web:
         try:
             from core import websearch
             q_work = info.get("work_cn") or ""
-            q = f"{q_work} {name} 外貌 发型 瞳色 服装".strip()
-            hits = await websearch.search(q, limit=3)
-            # 若是米游作品且必应为空，补一次 B站Wiki 实时检索
-            if not hits and q_work in ("原神", "星穹铁道", "绝区零"):
+            hits = []
+            if q_work in ("原神", "星穹铁道", "绝区零"):
                 wcode = {"原神": "gi", "星穹铁道": "hsr", "绝区零": "zzz"}[q_work]
-                hits = await websearch.bwiki_search(wcode, name, limit=2)
-            if hits:
-                joined = " ".join(f"{h.get('title','')} {h.get('snippet','')}" for h in hits)
+                hits = await websearch.bwiki_search(wcode, name, limit=3)
+            if not hits:
+                q = f'"{name}" {q_work} 发型 瞳色 服装'.strip()
+                hits = await websearch.search(q, limit=4)
+            # 严格过滤：只保留标题或摘要里确实包含目标角色名的结果，杜绝「绝（汉语文字）_百度百科」类噪音
+            short_nm = name.split("·")[0].split("•")[0].strip()
+            rel_hits = [h for h in (hits or []) if (name in (h.get("title","") + h.get("snippet","")) or (len(short_nm) >= 2 and short_nm in (h.get("title","") + h.get("snippet",""))))]
+            if rel_hits:
+                joined = " ".join(f"{h.get('title','')} {h.get('snippet','')}" for h in rel_hits)
                 if info.get("gender") == "unknown":
                     f_n = len(_FEMALE_STRONG.findall(joined))
                     m_n = len(_MALE_STRONG.findall(joined))
@@ -482,12 +504,11 @@ async def lookup_online(char_name: str, base_info: dict | None = None) -> dict:
                         info["gender"] = "male"
                         updated_cache["gender"] = "male"
                 vis = _extract_visual_traits(joined, max_chars=280)
-                snippet_txt = vis or re.sub(r"\s+", " ", joined).strip()[:280]
-                if snippet_txt:
+                if vis:
                     if info.get("traits"):
-                        info["traits"] = (info["traits"] + "；" + snippet_txt)[:340]
+                        info["traits"] = (info["traits"] + "；" + vis)[:360]
                     else:
-                        info["traits"] = snippet_txt
+                        info["traits"] = vis
                     info["source"] = (info.get("source") or "") + "+web"
                     updated_cache["web_traits"] = info["traits"]
         except Exception as e:

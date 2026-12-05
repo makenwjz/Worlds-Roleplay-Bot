@@ -403,6 +403,10 @@ async def generate(positive: str, negative: str = "",
     if not seed:
         seed = random.randint(1, 2**31 - 1)
 
+    # 按模型适配画师语法：NAI 4.5/5 不认 Anima 的 (@artist:0.8)，转为标准 artist:xxx 语法
+    if _model.startswith(("nai-diffusion-4", "nai-diffusion-5")):
+        pos = re.sub(r"\(@([^:()]+):([0-9.]+)\)", lambda m: f"{m.group(2)}::artist:{m.group(1).strip()}::", pos)
+        pos = re.sub(r"@([a-zA-Z0-9_ ()\-]+)", r"artist:\1", pos)
     # 按模型追加官方质量词（2026-11-07）
     pos = _ensure_quality_tags(pos, _model)
 
