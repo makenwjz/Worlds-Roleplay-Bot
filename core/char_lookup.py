@@ -108,6 +108,31 @@ def _connect(db_name: str) -> sqlite3.Connection | None:
 # ══════════════════════════════════════════════════
 # 主查询
 # ══════════════════════════════════════════════════
+_VISUAL_KW = re.compile(
+    r"(发色|长发|短发|双马尾|马尾|卷发|白发|黑发|金发|银发|蓝发|红发|粉发|紫发|棕发|"
+    r"呆毛|瞳|异色瞳|眼眸|眼睛|身穿|穿着|礼服|礼帽|制服|长裙|短裙|风衣|披风|斗篷|外套|"
+    r"盔甲|手套|长靴|短靴|丝袜|发饰|发卡|蝴蝶结|耳饰|狐耳|猫耳|兔耳|兽耳|尾巴|翅膀|角|光环|外貌|外形|形象)"
+)
+
+
+def _extract_visual_traits(text: str, max_chars: int = 320) -> str:
+    """从角色 system_prompt 里抽取包含发色/瞳色/服饰/外貌关键词的句子。"""
+    if not text:
+        return ""
+    picked = []
+    total = 0
+    for seg in re.split(r"[。\n！？]+", text):
+        s = re.sub(r"^[#*\-•\s【】]+", "", seg).strip()
+        if len(s) < 8 or len(s) > 160:
+            continue
+        if _VISUAL_KW.search(s):
+            picked.append(s)
+            total += len(s)
+            if total >= max_chars:
+                break
+    return "；".join(picked)[:max_chars]
+
+
 def lookup(char_name: str) -> dict:
     """查角色的真实信息。
 
@@ -130,23 +155,35 @@ def lookup(char_name: str) -> dict:
     con = _connect("bot.db")
     if con:
         try:
-            # 精确匹配，再退到模糊
+            # 精确匹配 name → 别名 nickname → 模糊匹配
             row = con.execute(
-                "select name, library, gender from personas where name=? limit 1",
+                "select name, library, gender, system_prompt from personas where name=? limit 1",
                 (name,)).fetchone()
             if not row:
                 row = con.execute(
-                    "select name, library, gender from personas where name like ? limit 1",
+                    "select name, library, gender, system_prompt from personas where nickname like ? limit 1",
                     ("%" + name + "%",)).fetchone()
+            if not row:
+                row = con.execute(
+                    "select name, library, gender, system_prompt from personas "
+                    "where name like ? or replace(replace(replace(name,'★',''),'•',''),'·','') = ? limit 1",
+                    ("%" + name + "%", name)).fetchone()
             if row:
-                full_name, library, gender = row[0], (row[1] or ""), (row[2] or "")
+                full_name, library, gender, sprompt = row[0], (row[1] or ""), (row[2] or ""), (row[3] or "")
+                out["name"] = full_name or name
                 lib = library.split("·")[0] if "·" in library else library
                 if lib in WORK_BY_LIBRARY:
                     out["work"] = WORK_BY_LIBRARY[lib]
                     out["work_cn"] = lib
                 if gender and gender.lower() in ("female", "male"):
                     out["gender"] = gender.lower()
-                out["source"] = "personas(%s)" % library
+                # 从精炼后的 system_prompt 中优先抽取外貌/服饰特征句
+                vis = _extract_visual_traits(sprompt)
+                if vis:
+                    out["traits"] = vis
+                    out["source"] = "personas(%s)+vis" % library
+                else:
+                    out["source"] = "personas(%s)" % library
         except Exception as e:
             logger.debug("[charlookup] personas 查询失败：%s", e)
         finally:
@@ -243,26 +280,225 @@ def format_for_llm(info: dict) -> str:
                      % (cn, tag, "1boy" if info["gender"] == "female" else "1girl"))
     else:
         lines.append("性别：未知 → 如果无法确定，用 `1girl` 并避免 handsome/manly 这类男性词")
+    if info.get("booru_tag"):
+        lines.append("Safebooru 实测角色 tag：`%s`" % info["booru_tag"])
+    if info.get("booru_tags"):
+        lines.append("Safebooru 实测高频外貌/服饰标签（优先采用，准确度极高）：")
+        lines.append("  " + ", ".join(info["booru_tags"][:14]))
     if info.get("traits"):
-        lines.append("官方描述（可从中提取外貌、服饰、性格特征）：")
-        lines.append("  " + info["traits"][:250])
+        lines.append("权威外貌/官方描述（务必据此还原发色、瞳色与服饰）：")
+        lines.append("  " + info["traits"][:320])
     return "\n".join(lines)
 
 
 def _to_romaji_hint(cn_name: str) -> str:
-    """给 LLM 一个提示：中文名要转成罗马音。实际转换由 LLM 完成。"""
-    # 常见角色直接给映射，避免 LLM 转错
+    """常见角色中→英/罗马音标准 Danbooru 名映射。"""
     HINTS = {
+        # 绝区零
         "菲欧妮·蕾法爱菈": "fione lephaela", "菲欧妮": "fione lephaela",
-    "赛维里安·洛威尔": "severian lowell", "赛维里安": "severian lowell",
-    "塞维里安": "severian lowell",
-    "蕾米埃尔·丹": "remiel dan", "克拉蕾": "clara", "洛克茜": "roxy",
-    "希格莉德": "sigrid", "维琳娜": "velina", "挽昼": "wanzhou",
-    "叶瞬光": "ye shunguang", "安比·德玛拉": "anby demara",
-        "雅": "miyabi", "朱鸢": "zhu yuan", "可琳·威克斯": "corin wickes",
+        "赛维里安·洛威尔": "severian lowell", "赛维里安": "severian lowell",
+        "塞维里安": "severian lowell", "蕾米埃尔·丹": "remiel dan",
+        "克拉蕾": "clara", "洛克茜": "roxy", "希格莉德": "sigrid",
+        "维琳娜": "velina", "挽昼": "wanzhou", "休琪": "xiuqi",
+        "佩洛伊斯": "pelois", "「席德」": "seed", "11号": "soldier 11",
+        "叶瞬光": "ye shunguang", "安比·德玛拉": "anby demara",
+        "星见雅": "hoshimi miyabi", "雅": "hoshimi miyabi",
+        "朱鸢": "zhu yuan", "可琳·威克斯": "corin wickes",
+        "妮可·德玛拉": "nicole demara", "艾莲·乔": "ellen joe",
+        "耀嘉音": "astra yao", "伊芙琳·舒瓦利耶": "evelyn chevalier",
+        "仪玄": "yixuan", "橘福福": "ju fufu", "浮波柚叶": "ukinami yuzuha",
+        "薇薇安": "vivian", "简·杜": "jane doe", "比利·奇德": "billy kid",
+        "冯·莱卡恩": "von lycaon", "凯撒·金": "caesar king", "柏妮思·怀特": "burnice white",
+        # 原神
         "芙宁娜": "furina", "钟离": "zhongli", "胡桃": "hu tao",
-        "雷电将军": "raiden shogun", "纳西妲": "nahida",
+        "雷电将军": "raiden shogun", "纳西妲": "nahida", "茜特菈莉": "citlali",
+        "玛薇卡": "mavuika", "希诺宁": "xilonen", "哥伦比娅": "columbina",
+        "桑多涅": "sandrone", "丝柯克": "skirk", "爱可菲": "escoffier",
+        "伊涅芙": "ineffa", "尼可": "nicole", "甘雨": "ganyu", "刻晴": "keqing",
+        "八重神子": "yae miko", "神里绫华": "kamisato ayaka", "申鹤": "shenhe",
+        "夜兰": "yelan", "温迪": "venti", "那维莱特": "neuvillette",
+        "阿蕾奇诺": "arlecchino", "达达利亚": "tartaglia", "可莉": "klee",
+        "派蒙": "paimon", "艾尔海森": "alhaitham", "优菈": "eula", "妮露": "nilou",
+        # 崩铁
         "流萤": "firefly", "黄泉": "acheron", "银狼": "silver wolf",
-        "三月七": "march 7th", "丹恒": "dan heng",
+        "三月七": "march 7th", "丹恒": "dan heng", "知更鸟": "robin",
+        "星期日": "sunday", "砂金": "aventurine", "花火": "sparkle",
+        "黑塔": "herta", "卡芙卡": "kafka", "阮·梅": "ruan mei", "阮梅": "ruan mei",
+        "飞霄": "feixiao", "停云": "tingyun", "白厄": "phainon", "昔涟": "cyrene",
+        "遐蝶": "castorice", "赛飞儿": "cipher", "刻律德菈": "cerydra",
+        "风堇": "hyacine", "布洛妮娅": "bronya", "希儿": "seele",
+        # 崩坏3 / 常见番剧游戏
+        "爱莉希雅": "elysia", "琪亚娜": "kiana kaslana", "丰川祥子": "togawa sakiko",
+        "初音未来": "hatsune miku", "芙莉莲": "frieren", "蕾姆": "rem",
+        "雷姆": "rem", "爱蜜莉雅": "emilia", "阿尔托莉雅": "altria pendragon",
     }
     return HINTS.get(cn_name, cn_name)
+
+
+# ══════════════════════════════════════════════════
+# 联网增强：Safebooru 高频外貌 Tag + 必应/B站Wiki 实时外貌查询（带 7 天本地缓存）
+# ══════════════════════════════════════════════════
+_CACHE_PATH = "/opt/qq-roleplay-bot/data/char_tag_cache.json"
+_CACHE_TTL = 7 * 86400
+
+# Safebooru 噪音标签（画质/视角/背景/动作/人数等非固定外貌词，不注入角色外貌约束）
+_BOORU_NOISE = {
+    "1girl", "1boy", "2girls", "solo", "multiple_girls", "highres", "absurdres",
+    "incredibly_absurdres", "commentary", "commentary_request", "english_commentary",
+    "translated", "translation_request", "looking_at_viewer", "smile", "open_mouth",
+    "blush", "simple_background", "white_background", "transparent_background",
+    "upper_body", "portrait", "cowboy_shot", "full_body", "standing", "sitting",
+    "outdoors", "indoors", "day", "night", "sky", "cloud", "water", "flower",
+    "official_style", "official_art", "bad_id", "bad_pixiv_id", "tagme",
+    "artist_name", "signature", "watermark", "comic", "4koma", "monochrome",
+    "greyscale", "chibi", "virtual_youtuber", "genshin_impact", "honkai:_star_rail",
+    "zenless_zone_zero", "honkai_impact_3rd", "vocaloid", "bang_dream!",
+}
+
+
+def _load_cache() -> dict:
+    import json, os
+    if not os.path.isfile(_CACHE_PATH):
+        return {}
+    try:
+        with open(_CACHE_PATH, "r", encoding="utf-8") as f:
+            return json.load(f) or {}
+    except Exception:
+        return {}
+
+
+def _save_cache(data: dict) -> None:
+    import json
+    try:
+        with open(_CACHE_PATH, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+async def _fetch_safebooru_tags(char_tag: str) -> tuple[str, list[str]]:
+    """从 Safebooru 查角色前 12 张作品的高频共识外貌 tag（>=40% 作品共现）。"""
+    import httpx
+    from collections import Counter
+
+    tag = re.sub(r"\s+", "_", (char_tag or "").strip().lower())
+    if not tag or not re.match(r"^[a-z0-9_():!\-\.]+$", tag):
+        return "", []
+    url = f"https://safebooru.org/index.php?page=dapi&s=post&q=index&json=1&tags={tag}&limit=12"
+    try:
+        async with httpx.AsyncClient(timeout=7, headers={"User-Agent": "Mozilla/5.0"}) as cli:
+            r = await cli.get(url)
+            if r.status_code != 200 or not r.text.strip():
+                return "", []
+            posts = r.json()
+            if not isinstance(posts, list) or len(posts) < 2:
+                return "", []
+    except Exception as e:
+        logger.debug("[charlookup] safebooru(%s) 失败: %s", tag, e)
+        return "", []
+
+    cnt = Counter()
+    for p in posts:
+        for t in str(p.get("tags") or "").split():
+            tl = t.strip().lower()
+            if not tl or tl in _BOORU_NOISE or tl == tag:
+                continue
+            if any(tl.startswith(pre) for pre in ("artist:", "copyright:", "character:", "meta:")):
+                continue
+            cnt[tl] += 1
+
+    min_hits = max(2, int(len(posts) * 0.42))
+    common = [t.replace("_", " ") for t, c in cnt.most_common(40) if c >= min_hits]
+    # 过滤过于泛化的姿势/光线词，优先保留发色/瞳色/服饰/饰品特征
+    return tag.replace("_", " "), common[:14]
+
+
+async def lookup_online(char_name: str, base_info: dict | None = None) -> dict:
+    """联网增强版角色查询：本地库 + Safebooru 真实高频外貌 tag + 必应/B站Wiki 外貌检索（7天缓存）。"""
+    import time as _t
+    info = dict(base_info) if base_info else lookup(char_name)
+    name = (info.get("name") or char_name or "").strip()
+    if not name:
+        return info
+
+    cache = _load_cache()
+    now = _t.time()
+    cached = cache.get(name)
+    if isinstance(cached, dict) and (now - float(cached.get("_ts", 0))) < _CACHE_TTL:
+        if cached.get("booru_tag") and not info.get("booru_tag"):
+            info["booru_tag"] = cached["booru_tag"]
+        if cached.get("booru_tags"):
+            info["booru_tags"] = cached["booru_tags"]
+        if cached.get("web_traits") and len(info.get("traits") or "") < 100:
+            info["traits"] = cached["web_traits"]
+        if cached.get("gender") in ("female", "male") and info.get("gender") == "unknown":
+            info["gender"] = cached["gender"]
+        if cached.get("work") and not info.get("work"):
+            info["work"] = cached["work"]
+            info["work_cn"] = cached.get("work_cn", "")
+        return info
+
+    updated_cache = {"_ts": now}
+
+    # 1) 尝试 Safebooru 查标准角色外貌 tag
+    en = _to_romaji_hint(name)
+    work = info.get("work") or ""
+    candidates = []
+    if en and re.match(r"^[A-Za-z0-9 _\-\.]+$", en):
+        if work:
+            candidates.append(f"{en} ({work})")
+        candidates.append(en)
+    for cand in candidates:
+        btag, btags = await _fetch_safebooru_tags(cand)
+        if btags:
+            info["booru_tag"] = btag
+            info["booru_tags"] = btags
+            info["source"] = (info.get("source") or "") + "+safebooru"
+            updated_cache["booru_tag"] = btag
+            updated_cache["booru_tags"] = btags
+            break
+
+    # 2) 若本地外貌特征不足（<100字）或库外角色（无 work/gender），走联网查外貌与性别
+    need_web = (len(info.get("traits") or "") < 100) or (info.get("gender") == "unknown")
+    if need_web:
+        try:
+            from core import websearch
+            q_work = info.get("work_cn") or ""
+            q = f"{q_work} {name} 外貌 发型 瞳色 服装".strip()
+            hits = await websearch.search(q, limit=3)
+            # 若是米游作品且必应为空，补一次 B站Wiki 实时检索
+            if not hits and q_work in ("原神", "星穹铁道", "绝区零"):
+                wcode = {"原神": "gi", "星穹铁道": "hsr", "绝区零": "zzz"}[q_work]
+                hits = await websearch.bwiki_search(wcode, name, limit=2)
+            if hits:
+                joined = " ".join(f"{h.get('title','')} {h.get('snippet','')}" for h in hits)
+                if info.get("gender") == "unknown":
+                    f_n = len(_FEMALE_STRONG.findall(joined))
+                    m_n = len(_MALE_STRONG.findall(joined))
+                    if f_n > m_n:
+                        info["gender"] = "female"
+                        updated_cache["gender"] = "female"
+                    elif m_n > f_n:
+                        info["gender"] = "male"
+                        updated_cache["gender"] = "male"
+                vis = _extract_visual_traits(joined, max_chars=280)
+                snippet_txt = vis or re.sub(r"\s+", " ", joined).strip()[:280]
+                if snippet_txt:
+                    if info.get("traits"):
+                        info["traits"] = (info["traits"] + "；" + snippet_txt)[:340]
+                    else:
+                        info["traits"] = snippet_txt
+                    info["source"] = (info.get("source") or "") + "+web"
+                    updated_cache["web_traits"] = info["traits"]
+        except Exception as e:
+            logger.debug("[charlookup] 联网查询 %s 失败: %s", name, e)
+
+    if len(updated_cache) > 1:
+        cache[name] = updated_cache
+        if len(cache) > 500:
+            for old_k in list(cache.keys())[:100]:
+                cache.pop(old_k, None)
+        _save_cache(cache)
+
+    return info
+

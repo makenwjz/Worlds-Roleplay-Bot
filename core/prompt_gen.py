@@ -434,16 +434,24 @@ async def analyze(user_desc: str) -> dict:
     """
     from core import llm, char_lookup
 
-    # 先查角色：把用户描述里可能出现的角色名逐个试
+    # 先查角色（动态覆盖全库 500+ 角色），再并发用 Safebooru / 联网补齐精准外貌与标签
+    import asyncio as _aio
     char_info = _find_characters(user_desc)
+    if char_info:
+        try:
+            char_info = list(await _aio.gather(*(
+                char_lookup.lookup_online(i["name"], i) for i in char_info
+            )))
+        except Exception as _oe:
+            logger.debug("[prompt_gen] 角色联网增强失败（忽略）: %s", _oe)
     char_block = ""
     if char_info:
         blocks = [char_lookup.format_for_llm(i) for i in char_info]
         char_block = ("\n\n" + "\n\n".join(blocks) +
-                      "\n\n【重要】以上信息是权威事实，分析时必须遵守，"
-                      "尤其是性别和作品归属，绝不能猜错。")
+                      "\n\n【重要】以上信息是权威事实（含本地档案与 Safebooru/联网核实的外貌标签），"
+                      "分析时必须严格遵守，尤其是性别、作品归属、发色瞳色与标志服饰，绝不能猜错。")
         logger.info("[prompt_gen] 查到角色信息：%s",
-                    ", ".join("%s(%s/%s)" % (i["name"], i["work_cn"] or "-", i["gender"])
+                    ", ".join("%s(%s/%s/tags=%d)" % (i["name"], i["work_cn"] or "-", i["gender"], len(i.get("booru_tags") or []))
                               for i in char_info))
     empty = {k: "无" for k in (
         "subject", "count", "appearance", "outfit", "expression", "pose",
@@ -465,6 +473,25 @@ async def analyze(user_desc: str) -> dict:
                 v = str(data.get(k) or "").strip()
                 if v and v.lower() not in ("无", "none", "null", "n/a"):
                     merged[k] = v
+            # 若本地没命中角色，但 LLM 拆解出的 subject 是具体角色名（非泛指女孩/风景），补充一次联网外貌核实
+            if not char_info:
+                subj = merged.get("subject", "")
+                _generic = ("1girl", "1boy", "2girls", "女孩", "少女", "男孩", "少年", "女人", "男人", "猫", "狗", "风景", "城市", "天空", "无")
+                if subj and 2 <= len(subj) <= 18 and not any(g in subj.lower() for g in _generic):
+                    try:
+                        ext = await char_lookup.lookup_online(subj)
+                        if ext.get("booru_tags") or ext.get("traits"):
+                            extra_bits = []
+                            if ext.get("booru_tag"):
+                                extra_bits.append(f"tag={ext['booru_tag']}")
+                            if ext.get("booru_tags"):
+                                extra_bits.append(", ".join(ext["booru_tags"][:10]))
+                            if ext.get("traits"):
+                                extra_bits.append(ext["traits"][:180])
+                            merged["appearance"] = (merged.get("appearance", "") + "；" + "；".join(extra_bits)).strip("；")
+                            logger.info("[prompt_gen] 库外角色联网补全: %s (%s)", subj, ext.get("source"))
+                    except Exception:
+                        pass
             return merged
     except Exception as e:
         logger.warning("[prompt_gen] 需求分析失败：%s", e)
@@ -653,16 +680,52 @@ _KNOWN_NAMES = (
 )
 
 
+_DB_NAMES_CACHE: list[str] = []
+_DB_NAMES_TS: float = 0.0
+
+
+def _get_all_known_names() -> list[str]:
+    """动态从 bot.db 加载全部 500+ 角色名与别名（60s 缓存），并合并内置常用名。"""
+    import sqlite3, time as _t
+    global _DB_NAMES_CACHE, _DB_NAMES_TS
+    now = _t.monotonic()
+    if _DB_NAMES_CACHE and (now - _DB_NAMES_TS) < 60.0:
+        return _DB_NAMES_CACHE
+    names: set[str] = set(_KNOWN_NAMES)
+    try:
+        con = sqlite3.connect("file:/opt/qq-roleplay-bot/data/bot.db?mode=ro", uri=True, timeout=5)
+        for nm, nick in con.execute("SELECT name, nickname FROM personas WHERE is_active = 1").fetchall():
+            if nm and len(nm.strip()) >= 2:
+                names.add(nm.strip())
+                # 去掉符号的简化名（如 星神★阿哈 → 星神阿哈、丹恒•饮月 → 丹恒饮月）
+                clean_nm = re.sub(r"[★•·「」\s]", "", nm.strip())
+                if len(clean_nm) >= 2:
+                    names.add(clean_nm)
+            if nick:
+                for al in re.split(r"[,，/]+", nick):
+                    al = al.strip()
+                    if len(al) >= 2 and al not in ("蝴蝶", "逃跑的太阳"):
+                        names.add(al)
+        con.close()
+    except Exception:
+        pass
+    # 补充常见外部高人气角色名，确保免二次提取即可直走 Safebooru + 联网
+    names.update({"初音未来", "芙莉莲", "蕾姆", "雷姆", "爱蜜莉雅", "阿尔托莉雅"})
+    _DB_NAMES_CACHE = sorted(names, key=len, reverse=True)
+    _DB_NAMES_TS = now
+    return _DB_NAMES_CACHE
+
+
 def _find_characters(text: str) -> list[dict]:
-    """在文本里找出角色名，返回查询到的角色信息列表（最多 2 个）。"""
+    """在文本里找出角色名（覆盖全库 500+ 角色与别名），返回查询到的角色信息列表（最多 2 个）。"""
     from core import char_lookup
     found: list[dict] = []
     matched: list[str] = []
-    # 长名优先，避免「安比」抢先匹配「安比·德玛拉」
-    for name in sorted(_KNOWN_NAMES, key=len, reverse=True):
-        if name not in (text or ""):
+    norm_text = text or ""
+    clean_text = re.sub(r"[★•·「」]", "", norm_text)
+    for name in _get_all_known_names():
+        if name not in norm_text and name not in clean_text:
             continue
-        # 已被更长的名字覆盖就跳过
         if any(name in m for m in matched):
             continue
         matched.append(name)
@@ -671,7 +734,8 @@ def _find_characters(text: str) -> list[dict]:
         except Exception:
             continue
         if info and info.get("name"):
-            found.append(info)
+            if not any(x.get("name") == info.get("name") for x in found):
+                found.append(info)
         if len(found) >= 2:
             break
     return found

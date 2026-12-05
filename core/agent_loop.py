@@ -85,7 +85,10 @@ SYSTEM_PROMPT = """你是米哈游作品（《原神》《崩坏：星穹铁道�
 3. **跨源交叉验证与矛盾处理**：
    - 重要结论尽量有 2 条及以上独立证据支撑；若仅查到二手社区资料（tier=2/3），先试着搜一下有没有游戏内原文（tier=1）。
    - 不同资料存在矛盾时，把两边说法都读清楚并如实指出冲突，一律以官方一级原文为准。
-4. **无需手动调用 inspect_evidence**：系统会在收尾自动核验全部证据 ID，把宝贵轮次留给深入阅读和写出高质量答案。
+4. **硬事实逐字核对（防幻觉铁律）**：
+   - 答案中出现的每一个**具体年份/数字/版本号/席位编号/人名全称**以及 `> ...` / `「...」` 引文，必须逐字核对自本轮工具返回的正文；**凡是没在工具文本里见过的具体数字、台词或剧情桥段，严禁凭训练记忆补写或脑补**！
+   - 遇到本地库查不到、或明显涉及最新版本前瞻/新角色（如原神 7.3、崩铁 4.7、绝区零 3.4 及以后）与现实神话/历史原型时，主动调用 `web_search`（同时返回必应 + B站Wiki 实时结果）交叉核实。
+5. **无需手动调用 inspect_evidence**：系统会在收尾自动核验全部证据 ID，把宝贵轮次留给深入阅读和写出高质量答案。
 
 【来源可靠性分层（严格遵守）】
   tier=1  一级·官方原文 / 游戏内对话 / 官方代理人档案
@@ -503,6 +506,8 @@ async def run(question: str, session_id: str = "",
     messages.append({"role": "user", "content": q})
 
     seen_ids: list[str] = []
+    read_calls = 0
+    read_gate_used = False
 
     # ── 循环 ──
     # ⚠️ 2026-11-24 修（实测 bug）：原来只在**每轮开头**看一次表，
@@ -549,6 +554,16 @@ async def run(question: str, session_id: str = "",
 
         # ── 没有工具调用 → 得到答案 ──
         if not tool_calls:
+            # 准确性硬门禁：若已搜到证据但从未调过 read_evidence/read_doc/web_search，拦截一次强制先读正文再作答
+            if (not last_turn and not read_gate_used and seen_ids and read_calls == 0 and left > 25):
+                read_gate_used = True
+                res.trace.append(f"第{turn}轮：触发读前校验门禁（未精读正文，要求先 read_evidence/read_doc）")
+                messages.append({
+                    "role": "user",
+                    "content": "【准确性拦截】你只看了搜索预览，尚未调用 read_evidence 或 read_doc 精读任何原文正文。请先精读最核心的 2~3 条一级原文（优先 tier=1），核实准确细节与原句后再给出最终回答。",
+                })
+                continue
+
             raw = (msg.get("content") or "").strip()
             cleaned = clean_answer(raw)
             if cleaned and looks_like_answer(cleaned):
@@ -590,9 +605,12 @@ async def run(question: str, session_id: str = "",
                 args["world"] = world
 
             if name == "web_search":
-                out = await agent_tools.tool_web_search_async(args, budget)
+                out = await agent_tools.tool_web_search_async(args, budget, world=world)
+                read_calls += 1
             else:
                 out = await asyncio.to_thread(agent_tools.dispatch, name, args, budget)
+                if name in ("read_evidence", "read_doc"):
+                    read_calls += 1
             res.tool_calls = budget.calls
 
             # 记录证据 ID 与实际读过的来源
@@ -605,13 +623,14 @@ async def run(question: str, session_id: str = "",
                 if parsed.get("evidence_id") and parsed["evidence_id"] not in seen_ids:
                     seen_ids.append(parsed["evidence_id"])
                 if name in ("read_evidence", "read_doc") and parsed.get("ok"):
-                    _t = parsed.get("title") or parsed.get("doc_title") or parsed.get("path") or ""
-                    _s = parsed.get("source_cn") or parsed.get("source") or ""
+                    _t = (parsed.get("doc_title") or parsed.get("title")
+                          or (parsed.get("source_path") or parsed.get("path") or "").rsplit("/", 1)[-1])
+                    _s = parsed.get("source_cn") or parsed.get("source_type") or parsed.get("source") or "资料库"
                     if _t and not any(x.get("title") == _t for x in res.sources):
                         res.sources.append({
                             "title": _t,
                             "source": _s,
-                            "path": parsed.get("path") or "",
+                            "path": parsed.get("source_path") or parsed.get("path") or "",
                             "tier": parsed.get("tier") or 1,
                         })
                 elif name == "web_search" and parsed.get("ok"):
@@ -699,13 +718,14 @@ async def run(question: str, session_id: str = "",
             from core import evidence
             res.inspections = await asyncio.to_thread(evidence.inspect, win_ids[:16])
             for ins in res.inspections:
-                if ins.get("valid") and ins.get("title"):
-                    if not any(x.get("title") == ins["title"] for x in res.sources):
+                if ins.get("status") == "ok":
+                    _it = (ins.get("heading") or (ins.get("source_path") or "").rsplit("/", 1)[-1]).strip()
+                    if _it and not any(x.get("title") == _it for x in res.sources):
                         res.sources.append({
-                            "title": ins["title"],
-                            "source": ins.get("source_cn") or ins.get("source") or "资料库",
-                            "path": ins.get("path") or "",
-                            "tier": ins.get("tier") or 1,
+                            "title": _it,
+                            "source": ins.get("source_cn") or ins.get("source_type") or "资料库",
+                            "path": ins.get("source_path") or "",
+                            "tier": ins.get("tier") or 2,
                         })
         except Exception:
             pass

@@ -29,7 +29,7 @@ logger = logging.getLogger("huimou.websearch")
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/126.0 Safari/537.36")
-_MIN_INTERVAL = 8.0          # 两次搜索之间至少隔这么久
+_MIN_INTERVAL = 3.0          # 两次搜索之间至少隔这么久
 _FAIL_LIMIT = 3              # 连续失败几次
 _COOLDOWN = 600.0            # 就熔断多久
 
@@ -74,11 +74,15 @@ def _parse(page: str, limit: int) -> list[dict]:
         title = _text(ma.group(1) if ma else m.group(1))
         if not title or len(title) < 2:
             continue
+        href = ""
+        mh = re.search(r'href=["\'](https?://[^"\']+)["\']', m.group(1), re.I)
+        if mh:
+            href = _html.unescape(mh.group(1)).strip()
         end = heads[i + 1].start() if i + 1 < len(heads) else min(len(page), m.end() + 1500)
         body = _text(page[m.end():end])
         if len(body) < 12:
             continue
-        out.append({"title": title[:80], "snippet": body[:300]})
+        out.append({"title": title[:80], "snippet": body[:320], "url": href[:240]})
         if len(out) >= limit:
             break
     return out
@@ -175,3 +179,52 @@ if __name__ == "__main__":
     for x in asyncio.run(search(sys.argv[1] if len(sys.argv) > 1 else "雅努斯 罗马神话")):
         print("-", x["title"])
         print("  ", x["snippet"][:160])
+
+
+# ══════════════════════════════════════════════════
+# B站Wiki 实时查询（用于补齐本地库尚未收录的新版本/新角色）
+# ══════════════════════════════════════════════════
+_BWIKI_SITE_MAP = {"gi": "ys", "ys": "ys", "hsr": "sr", "sr": "sr", "zzz": "zzz"}
+
+
+def _bwiki_search_sync(site: str, query: str, limit: int = 3) -> list[dict]:
+    import json as _json
+    st = _BWIKI_SITE_MAP.get((site or "").lower(), "")
+    if not st or not query:
+        return []
+    api = f"https://wiki.biligame.com/{st}/api.php"
+    params = urllib.parse.urlencode({
+        "action": "query",
+        "list": "search",
+        "srsearch": query,
+        "srlimit": str(max(1, min(5, limit))),
+        "format": "json",
+    })
+    req = urllib.request.Request(f"{api}?{params}", headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        data = _json.loads(r.read().decode("utf-8", errors="ignore"))
+    hits = (data.get("query") or {}).get("search") or []
+    out = []
+    for h in hits[:limit]:
+        title = str(h.get("title") or "").strip()
+        snip = _text(str(h.get("snippet") or ""))
+        if title:
+            out.append({
+                "title": f"{title}（B站Wiki实时）",
+                "snippet": snip[:320],
+                "url": f"https://wiki.biligame.com/{st}/{urllib.parse.quote(title)}",
+                "source": f"bwiki_live({st})",
+            })
+    return out
+
+
+async def bwiki_search(world: str, query: str, limit: int = 3) -> list[dict]:
+    """异步查询 B站Wiki 实时条目（原神 ys / 崩铁 sr / 绝区零 zzz）。"""
+    q = (query or "").strip()
+    if not q:
+        return []
+    try:
+        return await asyncio.to_thread(_bwiki_search_sync, world, q, limit)
+    except Exception as e:
+        logger.debug("[websearch] bwiki_search(%s, %r) 失败：%s", world, q[:20], e)
+        return []

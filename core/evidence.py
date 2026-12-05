@@ -74,12 +74,14 @@ class Evidence:
     def to_dict(self) -> dict:
         return asdict(self)
 
-    def brief(self, text_limit: int = 220) -> dict:
-        """给 LLM 看的精简版（不含全文）。"""
+    def brief(self, text_limit: int = 260) -> dict:
+        """给 LLM 看的精简版（不含全文），显式附带可信度 tier 与中文来源说明。"""
         d = self.to_dict()
         t = d.pop("text")
         d["text_preview"] = (t or "")[:text_limit]
         d["truncated"] = len(t or "") > text_limit
+        d["tier"] = _src_tier(self.source_type)
+        d["source_cn"] = _src_cn(self.source_type)
         if self.pinyin_hit:
             real = self.matched_by or ""
             d["note"] = ("同音命中：库中写作「%s」。"
@@ -740,10 +742,13 @@ def read(ev_id: str, offset: int = 0,
             total=total,
             has_more=(offset + len(chunk)) < total,
             meta={
-                "title": ev.title,
+                "title": ev.title or ev.doc_title,
+                "doc_title": ev.doc_title or ev.title,
                 "world": ev.world,
                 "source_path": ev.source_path,
                 "source_type": ev.source_type,
+                "source_cn": _src_cn(ev.source_type),
+                "tier": _src_tier(ev.source_type),
                 "line_range": ev.line_range,
                 "sha256": ev.sha256,
                 "text_sha256": ev.text_sha256,
@@ -804,10 +809,13 @@ def _read_by_chunk(chunk_id: int, offset: int, limit: int) -> ReadResult | None:
             total=total,
             has_more=(offset + len(chunk)) < total,
             meta={
-                "title": ev.title,
+                "title": ev.title or ev.doc_title,
+                "doc_title": ev.doc_title or ev.title,
                 "world": ev.world,
                 "source_path": ev.source_path,
                 "source_type": ev.source_type,
+                "source_cn": _src_cn(ev.source_type),
+                "tier": _src_tier(ev.source_type),
                 "line_range": ev.line_range,
                 "sha256": ev.sha256,
                 "text_sha256": ev.text_sha256,
@@ -857,11 +865,29 @@ _SRC_TIER = {
 
 
 def _src_cn(src: str) -> str:
-    return _SRC_CN.get(src or "", "未标来源（%s）" % (src or "?"))
+    s = (src or "").strip()
+    if s in _SRC_CN:
+        return _SRC_CN[s]
+    sl = s.lower()
+    if "official" in sl or "ingame" in sl:
+        return "一级·官方原文"
+    if "wiki" in sl or "miyoushe" in sl or "riyue" in sl or "moegirl" in sl:
+        return "二级·社区考据"
+    if "treatise" in sl:
+        return "三级·综合论述"
+    return "未标来源（%s）" % (s or "?")
 
 
 def _src_tier(src: str) -> int:
-    return _SRC_TIER.get(src or "", 3)
+    s = (src or "").strip()
+    if s in _SRC_TIER:
+        return _SRC_TIER[s]
+    sl = s.lower()
+    if "official" in sl or "ingame" in sl:
+        return 1
+    if "wiki" in sl or "miyoushe" in sl or "riyue" in sl or "moegirl" in sl:
+        return 2
+    return 3
 
 
 def _is_official(src: str) -> bool:
@@ -1215,6 +1241,8 @@ def inspect(ev_ids: list[str]) -> list[dict]:
                 "source_path": row["path"],
                 "world": row["world"],
                 "source_type": row["source_type"],
+                "source_cn": _src_cn(row["source_type"]),
+                "tier": _src_tier(row["source_type"]),
                 "line_range": [row["at_line"], row["to_line"]],
                 # line_count 在 ev_source 里全是 0（建库时未填充），
                 # 明确返回 None 而不是误导性的 0。

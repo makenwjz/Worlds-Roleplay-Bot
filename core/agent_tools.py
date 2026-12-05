@@ -479,7 +479,7 @@ def tool_search(args: dict) -> str:
 
     if world == "zzz":
         return _zzz_search(q, limit=limit)
-    hits = evidence.search(q, world=world, limit=limit, text_limit=200)
+    hits = evidence.search(q, world=world, limit=limit, text_limit=260)
     if not hits:
         return _ok(query=q, count=0, results=[],
                    hint="没有命中。试试换个说法、用全名、或去掉修饰词。")
@@ -487,7 +487,7 @@ def tool_search(args: dict) -> str:
     return _ok(
         query=q,
         count=len(hits),
-        results=[e.brief(text_limit=200) for e in hits],
+        results=[e.brief(text_limit=260) for e in hits],
         hint="如需完整正文请用 read_evidence；如需更多相关材料用 follow_evidence。",
     )
 
@@ -501,7 +501,7 @@ def tool_read(args: dict) -> str:
     except Exception:
         offset = 0
     try:
-        limit = int(args.get("limit") or 1500)
+        limit = int(args.get("limit") or 2500)
     except Exception:
         limit = 1500
 
@@ -598,13 +598,14 @@ def dispatch(name: str, args: dict, budget: Budget) -> str:
         logger.warning("[tools] %s 执行失败：%s: %s", name, type(e).__name__, e)
         return _err(f"{name} 执行失败：{type(e).__name__}")
 
-async def tool_web_search_async(args: dict, budget: Budget) -> str:
-    """异步联网搜索工具（单次问答最多 2 次，tier=3 参考来源）。"""
+async def tool_web_search_async(args: dict, budget: Budget, world: str = "") -> str:
+    """异步联网搜索工具（必应 + B站Wiki实时双路，单次问答最多 3 次）。"""
+    import asyncio as _aio
     q = str((args or {}).get("query") or "").strip()
     if not q:
         return _err("query 不能为空")
-    if budget.per_tool.get("web_search", 0) >= 2:
-        return _err("联网搜索已达上限（2 次），请结合已有资料作答。")
+    if budget.per_tool.get("web_search", 0) >= 3:
+        return _err("联网搜索已达上限（3 次），请结合已有资料作答。")
     if not budget.take("web_search"):
         return _err(f"工具调用已达上限（{budget.max_calls} 次）。请基于已有证据直接作答。")
     try:
@@ -613,19 +614,42 @@ async def tool_web_search_async(args: dict, budget: Budget) -> str:
         limit = 5
     try:
         from core import websearch
-        items = await websearch.search(q, limit=limit)
-        if not items:
-            return _ok(query=q, tier=3, count=0, results=[], hint="联网未搜到相关结果。")
+        tasks = [websearch.search(q, limit=limit)]
+        if world in ("gi", "hsr", "zzz"):
+            tasks.append(websearch.bwiki_search(world, q, limit=2))
+        outs = await _aio.gather(*tasks, return_exceptions=True)
+        bing_items = outs[0] if isinstance(outs[0], list) else []
+        bwiki_items = outs[1] if len(outs) > 1 and isinstance(outs[1], list) else []
+
         results = []
-        for it in items[:limit]:
+        seen_t = set()
+        for it in bwiki_items:
+            t = str(it.get("title") or "")[:120]
+            if not t or t in seen_t:
+                continue
+            seen_t.add(t)
             results.append({
-                "title": str(it.get("title") or "")[:120],
-                "snippet": str(it.get("snippet") or it.get("body") or "")[:300],
-                "url": str(it.get("url") or it.get("href") or "")[:200],
+                "title": t,
+                "snippet": str(it.get("snippet") or "")[:320],
+                "url": str(it.get("url") or "")[:240],
+                "tier": 2,
+                "source_cn": "B站Wiki实时条目（社区整理，适合核实最新角色/版本）",
+            })
+        for it in bing_items[:limit]:
+            t = str(it.get("title") or "")[:120]
+            if not t or t in seen_t:
+                continue
+            seen_t.add(t)
+            results.append({
+                "title": t,
+                "snippet": str(it.get("snippet") or it.get("body") or "")[:320],
+                "url": str(it.get("url") or it.get("href") or "")[:240],
                 "tier": 3,
                 "source_cn": "联网检索（非游戏内原文，仅作现实原型或最新动态参考）",
             })
-        return _ok(query=q, tier=3, count=len(results), results=results)
+        if not results:
+            return _ok(query=q, tier=3, count=0, results=[], hint="联网与 B站Wiki 实时均未搜到相关结果。")
+        return _ok(query=q, count=len(results), results=results)
     except Exception as e:
         logger.warning("[tools] web_search 失败：%s: %s", type(e).__name__, e)
         return _err(f"web_search 失败：{type(e).__name__}")
