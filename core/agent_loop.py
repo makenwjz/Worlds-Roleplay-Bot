@@ -302,12 +302,16 @@ async def _post(messages: list[dict], tools: list[dict],
                 base: str, key: str, model: str,
                 temperature: float, max_tokens: int,
                 timeout: float = 90.0,
-                fallback: tuple[str, str, str] | None = None) -> dict:
+                fallback: tuple[str, str, str] | None = None,
+                ep_state: dict | None = None) -> dict:
     """调一次 chat/completions。复用连接池 + 重试 + 主端点故障自动降级备用端点。"""
-    endpoints = [(base, key, model)]
-    if fallback and fallback[0] and fallback[1] and fallback[2]:
-        if (fallback[0].rstrip("/"), fallback[2]) != (base.rstrip("/"), model):
-            endpoints.append(fallback)
+    if ep_state and ep_state.get("use_fallback") and fallback and fallback[0] and fallback[1] and fallback[2]:
+        endpoints = [fallback]
+    else:
+        endpoints = [(base, key, model)]
+        if fallback and fallback[0] and fallback[1] and fallback[2]:
+            if (fallback[0].rstrip("/"), fallback[2]) != (base.rstrip("/"), model):
+                endpoints.append(fallback)
 
     cli = _get_agent_client()
     last = None
@@ -342,8 +346,10 @@ async def _post(messages: list[dict], tools: list[dict],
             if attempt < tries - 1:
                 await asyncio.sleep(1.0 * (attempt + 1))
         if ep_idx == 0 and len(endpoints) > 1:
-            logger.warning("[agent] 主端点 %s(%s) 失败（%s），自动切备用 %s",
+            logger.warning("[agent] 主端点 %s(%s) 失败（%s），本轮任务锁定切换备用 %s",
                            ep_model, ep_base[:35], str(last)[:80], endpoints[1][2])
+            if ep_state is not None:
+                ep_state["use_fallback"] = True
     raise last or RuntimeError("请求失败")
 
 
@@ -468,6 +474,7 @@ async def run(question: str, session_id: str = "",
             return res
 
     budget = agent_tools.Budget(max_calls=max_calls)
+    ep_state: dict = {"use_fallback": False}
 
     # ── 构造消息 ──
     sys_parts = [SYSTEM_PROMPT]
@@ -538,7 +545,7 @@ async def run(question: str, session_id: str = "",
             data = await _post(messages, tools_now,
                                base, key, model, temperature, max_tokens,
                                timeout=max(10.0, min(90.0, left)),
-                               fallback=fallback_ep)
+                               fallback=fallback_ep, ep_state=ep_state)
         except Exception as e:
             res.error = f"LLM 调用失败：{type(e).__name__}: {str(e)[:100]}"
             res.trace.append(f"第{turn}轮：{res.error}")
@@ -689,7 +696,7 @@ async def run(question: str, session_id: str = "",
                 # 收尾必须给足时间：它是「最后一次机会」，不能因为预算用尽就草草超时
                 _to = max(45.0, min(120.0, left if left > 0 else 45.0))
                 data = await _post(messages, [], base, key, model, temperature,
-                                   max_tokens, timeout=_to, fallback=fallback_ep)
+                                   max_tokens, timeout=_to, fallback=fallback_ep, ep_state=ep_state)
                 _raw = ((data["choices"][0]["message"].get("content")) or "").strip()
                 if _raw:
                     break

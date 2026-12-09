@@ -135,58 +135,49 @@ def list_emojis() -> list[str]:
 
 
 
-def sample_emojis(n: int = 80) -> list[str]:
-
-    """从所有表情包中随机抽取 n 个，保证三个游戏都有代表。"""
-
+def sample_emojis(n: int = 80, library: str = "") -> list[str]:
+    """按当前角色所属作品优先抽样表情包（约 85% 同作品），避免原神角色发绝区零表情包串台。"""
     all_emojis = list_emojis()
-
     if len(all_emojis) <= n:
-
         return all_emojis
 
-
-
     genshin = [e for e in all_emojis if e.startswith("原神_")]
-
     starrail = [e for e in all_emojis if e.startswith("崩铁_")]
-
     zzz = [e for e in all_emojis if e.startswith("绝区零_")]
+    others = [e for e in all_emojis if not e.startswith(("原神_", "崩铁_", "绝区零_"))]
 
+    lib = (library or "").strip()
+    primary = None
+    if lib.startswith("原神"):
+        primary = genshin
+    elif lib.startswith("星穹铁道") or lib.startswith("崩铁"):
+        primary = starrail
+    elif lib.startswith("绝区零"):
+        primary = zzz
 
+    if primary:
+        take_p = min(len(primary), int(n * 0.85))
+        result = random.sample(primary, take_p)
+        rem = n - len(result)
+        if rem > 0:
+            fallback_pool = others if len(others) >= rem else [e for e in all_emojis if e not in set(result)]
+            if fallback_pool:
+                result += random.sample(fallback_pool, min(rem, len(fallback_pool)))
+        random.shuffle(result)
+        return result
 
-    # 按比例分配，每类至少占 1/4
-
+    # 非米游三大作品角色：三界均衡抽样 + 通用表情
     g_n = min(len(genshin), max(n // 3, n // 4))
-
     s_n = min(len(starrail), max(n // 3, n // 4))
-
     z_n = min(len(zzz), max(n // 3, n // 4))
-
-    # 剩余名额随机分配
-
-    remaining = n - g_n - s_n - z_n
-
-    pool = genshin[g_n:] + starrail[s_n:] + zzz[z_n:]
-
-    extra = random.sample(pool, min(remaining, len(pool))) if pool else []
-
-
-
-    result = random.sample(genshin, g_n) if genshin else []
-
-    result += random.sample(starrail, s_n) if starrail else []
-
-    result += random.sample(zzz, z_n) if zzz else []
-
-    result += extra
-
+    result = (random.sample(genshin, g_n) if genshin else []) +              (random.sample(starrail, s_n) if starrail else []) +              (random.sample(zzz, z_n) if zzz else [])
+    rem = n - len(result)
+    if rem > 0:
+        pool = [e for e in all_emojis if e not in set(result)]
+        if pool:
+            result += random.sample(pool, min(rem, len(pool)))
     random.shuffle(result)
-
     return result
-
-
-
 
 
 def get_emoji_path(keyword: str) -> str | None:
@@ -1711,6 +1702,13 @@ async def chat(
 
     # 当下时刻：真实时间感
     full_prompt += _time_block()
+    if not internal:
+        try:
+            from core import persona_life as _pl
+            _pl_pid = (persona.get("id") or 0) if isinstance(persona, dict) else 0
+            full_prompt += _pl.build_life_block(_pl_pid, persona_name)
+        except Exception:
+            pass
 
     # 反重复：把最近几轮的表达摆出来要求避开
     if not internal:
@@ -1921,7 +1919,8 @@ async def chat(
 
     # 注入可用表情包列表（随机抽样，避免 token 浪费）
 
-    emojis = [] if internal else sample_emojis(80)
+    _plib = (persona.get("library") or "") if isinstance(persona, dict) else ""
+    emojis = [] if internal else sample_emojis(80, library=_plib)
 
     if emojis:
 

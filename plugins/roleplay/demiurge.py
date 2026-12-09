@@ -329,15 +329,25 @@ async def _answer(matcher, event: MessageEvent, sid: str, sender: str, question:
             _ok, _why = await agent_loop.available()
             if _ok:
                 logger.info(f"[德谬歌] {sid} 问={question[:40]!r} engine=agent（world=hsr）")
-                _ar = await agent_loop.run(
-                    question, sid,
-                    history=huimou._recent_history(sid),
-                    world="hsr",
-                    persona_name="德谬歌",
-                    persona_style="星穹列车智库守档人：平实、干净、有条理、重查证；不扮演游戏角色，不谄媚灌水。",
-                    longform_on=longform_on,
-                    max_tokens_override=(16384 if longform_on else None),
-                )
+                async def _send_wait_hint():
+                    try:
+                        await asyncio.sleep(10)
+                        await matcher.send('正在翻阅星穹列车智库查证，稍等半分钟~')
+                    except Exception:
+                        pass
+                _wait_hint_task = asyncio.create_task(_send_wait_hint())
+                try:
+                    _ar = await agent_loop.run(
+                        question, sid,
+                        history=huimou._recent_history(sid),
+                        world="hsr",
+                        persona_name="德谬歌",
+                        persona_style="星穹列车智库守档人：平实、干净、有条理、重查证；不扮演游戏角色，不谄媚灌水。",
+                        longform_on=longform_on,
+                        max_tokens_override=(16384 if longform_on else None),
+                    )
+                finally:
+                    _wait_hint_task.cancel()
                 if _ar.ok:
                     answer = _ar.answer
                     _agent_sources = _ar.sources or []

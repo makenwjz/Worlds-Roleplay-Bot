@@ -322,20 +322,65 @@ def is_bilibili(url: str) -> bool:
     return bool(_BILI_RE.search(url))
 
 
-async def download_video(url: str) -> tuple[str | None, str]:
-    """下载视频，返回 (文件路径, 错误消息)。成功时错误消息为 ''。
+_RECENT_VIDEO_CACHE: dict[str, tuple[str, float]] = {}  # {norm_url: (filepath, ts)}
+_INFLIGHT_DOWNLOADS: dict[str, object] = {}
+_VIDEO_CACHE_TTL = 600.0  # 10 分钟内同视频跨群转发直接复用秒发
 
-    限制：时长 <= MAX_DURATION_SEC，文件 <= MAX_FILE_MB。
-    总超时 DOWNLOAD_TOTAL_TIMEOUT 秒 —— 超时强制返回错误，避免无限挂起。
-    """
-    import asyncio as _aio
+
+async def download_video(url: str) -> tuple[str | None, str]:
+    """下载视频：先解析短链做去重 + 10 分钟本地缓存复用 + 并发同链共享 Future，避免同名 .part 撞车。"""
+    import asyncio as _aio, time as _t
+
+    norm = clean_url(url)
+    if _is_bili_short_url(norm):
+        norm = await _resolve_b23(norm)
+    norm = clean_url(norm)
+
+    # ① 命中 10 分钟内同视频缓存 → 0 秒直接复用
+    cached = _RECENT_VIDEO_CACHE.get(norm)
+    if cached:
+        cpath, cts = cached
+        if (_t.monotonic() - cts) < _VIDEO_CACHE_TTL and cpath and os.path.isfile(cpath):
+            logger.warning("[video] 命中本地缓存，跨群秒发: %s", os.path.basename(cpath))
+            return cpath, ""
+        _RECENT_VIDEO_CACHE.pop(norm, None)
+
+    # ② 同视频正在被另一个群下载 → 等待共享同一份结果，避免撞坏 .part 文件
+    inflight = _INFLIGHT_DOWNLOADS.get(norm)
+    if inflight is not None and not inflight.done():
+        logger.warning("[video] 同视频并发下载中，等待复用结果: %s", norm[:60])
+        try:
+            return await _aio.wait_for(_aio.shield(inflight), timeout=DOWNLOAD_TOTAL_TIMEOUT)
+        except _aio.TimeoutError:
+            return None, "下载超时（超过 %d 秒），已放弃" % DOWNLOAD_TOTAL_TIMEOUT
+
+    loop = _aio.get_running_loop()
+    fut = loop.create_future()
+    _INFLIGHT_DOWNLOADS[norm] = fut
     try:
-        return await _aio.wait_for(_download_video_inner(url),
-                                   timeout=DOWNLOAD_TOTAL_TIMEOUT)
+        res = await _aio.wait_for(_download_video_inner(norm), timeout=DOWNLOAD_TOTAL_TIMEOUT)
+        fp, err = res
+        if fp and not err and os.path.isfile(fp):
+            _RECENT_VIDEO_CACHE[norm] = (fp, _t.monotonic())
+            if len(_RECENT_VIDEO_CACHE) > 80:
+                for old_k in list(_RECENT_VIDEO_CACHE.keys())[:30]:
+                    _RECENT_VIDEO_CACHE.pop(old_k, None)
+        if not fut.done():
+            fut.set_result(res)
+        return res
     except _aio.TimeoutError:
-        return None, "下载超时（超过 %d 秒），已放弃" % DOWNLOAD_TOTAL_TIMEOUT
+        res = (None, "下载超时（超过 %d 秒），已放弃" % DOWNLOAD_TOTAL_TIMEOUT)
+        if not fut.done():
+            fut.set_result(res)
+        return res
     except Exception as _e:
-        return None, "下载异常：%s" % str(_e)[:100]
+        res = (None, "下载异常：%s" % str(_e)[:100])
+        if not fut.done():
+            fut.set_result(res)
+        return res
+    finally:
+        if _INFLIGHT_DOWNLOADS.get(norm) is fut:
+            _INFLIGHT_DOWNLOADS.pop(norm, None)
 
 
 async def _download_video_inner(url: str) -> tuple[str | None, str]:
@@ -397,7 +442,7 @@ async def _download_video_inner(url: str) -> tuple[str | None, str]:
             "bestvideo[height<=1080]+bestaudio/"
             "best[height<=1080]/best"
         ),
-        "outtmpl": os.path.join(_VIDEO_DIR, "%(id)s.%(ext)s"),
+        "outtmpl": os.path.join(_VIDEO_DIR, f"%(id)s_{os.urandom(3).hex()}.%(ext)s"),
         "quiet": True,
         "no_warnings": True,
         "noprogress": True,

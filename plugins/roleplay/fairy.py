@@ -286,15 +286,25 @@ async def _answer(matcher, event: MessageEvent, sid: str, sender: str, question:
             _ok, _why = await agent_loop.available()
             if _ok:
                 logger.info("[Fairy] %s 问=%r engine=agent（world=zzz）", sid, question[:40])
-                _ar = await agent_loop.run(
-                    question, sid,
-                    history=huimou._recent_history(sid),
-                    world="zzz",
-                    persona_name="Fairy",
-                    persona_style="绳匠法厄同的 AI 助手与新艾利都信息处理终端：干净利落、条理清晰、精准可靠，偶带一丝机灵与体贴；不扮演游戏角色，不谄媚灌水。",
-                    longform_on=longform_on,
-                    max_tokens_override=(16384 if longform_on else None),
-                )
+                async def _send_wait_hint():
+                    try:
+                        await asyncio.sleep(10)
+                        await matcher.send('正在检索新艾利都档案库，稍等片刻~')
+                    except Exception:
+                        pass
+                _wait_hint_task = asyncio.create_task(_send_wait_hint())
+                try:
+                    _ar = await agent_loop.run(
+                        question, sid,
+                        history=huimou._recent_history(sid),
+                        world="zzz",
+                        persona_name="Fairy",
+                        persona_style="绳匠法厄同的 AI 助手与新艾利都信息处理终端：干净利落、条理清晰、精准可靠，偶带一丝机灵与体贴；不扮演游戏角色，不谄媚灌水。",
+                        longform_on=longform_on,
+                        max_tokens_override=(16384 if longform_on else None),
+                    )
+                finally:
+                    _wait_hint_task.cancel()
                 if _ar.ok:
                     answer = _ar.answer
                     _agent_sources = _ar.sources or []

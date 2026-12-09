@@ -117,18 +117,20 @@ function logout(silent = false) {
 function switchTab(name) {
   document.querySelectorAll(".nav-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
   document.querySelectorAll(".tab-pane").forEach(p => p.classList.toggle("active", p.id === `tab-${name}`));
-  if (name === "overview") { loadOverview(); loadSessions(); }
+  if (name === "overview") { loadOverview(); loadSessions(); loadWatchdog(); }
   else if (name === "personas") { loadLibraries(); loadPersonas(); }
   else if (name === "tracker") { loadTrackerUsers(); }
   else if (name === "visuals") { loadVisuals(); }
   else if (name === "models" || name === "features") { loadSettings(); }
   else if (name === "conversations") { loadConversations(); }
   else if (name === "franchise") { loadFranchiseStatus(); }
+  else if (name === "logs") { loadLogs(); }
 }
 
 async function bootApp() {
   await Promise.allSettled([
     loadOverview(),
+    loadWatchdog(),
     loadLibraries(),
     loadPersonas(),
     loadSettings(),
@@ -1216,5 +1218,72 @@ async function saveFavorability() {
     selectTrackerUser(uid);
   } catch (e) {
     toast("更新失败：" + e.message, "err");
+  }
+}
+
+
+/* ── 实时日志 & 自动健康巡检 ── */
+let RAW_LOG_LINES = [];
+
+async function loadLogs() {
+  const mod = document.getElementById("log-module")?.value || "all";
+  const lines = document.getElementById("log-lines")?.value || "200";
+  const el = document.getElementById("log-viewer");
+  if (el) el.textContent = "加载日志中…";
+  try {
+    const r = await api(`/logs?module=${encodeURIComponent(mod)}&lines=${encodeURIComponent(lines)}`);
+    RAW_LOG_LINES = r.lines || [];
+    renderLogs();
+  } catch (e) {
+    if (el) el.textContent = "加载失败：" + e.message;
+  }
+}
+
+function renderLogs() {
+  const q = (document.getElementById("log-filter")?.value || "").trim().toLowerCase();
+  const el = document.getElementById("log-viewer");
+  if (!el) return;
+  const shown = q ? RAW_LOG_LINES.filter(l => l.toLowerCase().includes(q)) : RAW_LOG_LINES;
+  document.getElementById("log-count").textContent = `显示 ${shown.length} 行`;
+  el.textContent = shown.length ? shown.join("\n") : "（该筛选条件下暂无日志）";
+  el.scrollTop = el.scrollHeight;
+}
+
+async function loadWatchdog() {
+  try {
+    const r = await api("/watchdog");
+    renderWatchdog(r.report);
+  } catch {}
+}
+
+function renderWatchdog(rep) {
+  const box = document.getElementById("ov-watchdog");
+  if (!box || !rep) return;
+  box.classList.remove("hidden");
+  const chips = (rep.checks || []).map(c =>
+    `<span class="badge ${c.ok ? "ok" : "bad"}" title="${esc(c.detail)}">${c.ok ? "✅" : "❌"} ${esc(c.name)}：${esc(c.detail)}</span>`
+  ).join(" ");
+  box.innerHTML = `
+    <div class="inline-row" style="justify-content:space-between;margin-bottom:8px">
+      <b>${rep.ok ? "🩺 健康巡检正常" : "🚨 健康巡检发现异常"}</b>
+      <span class="muted mono">巡检时间：${esc(rep.checked_at || "")}</span>
+    </div>
+    <div class="inline-row">${chips}</div>
+  `;
+}
+
+async function runWatchdog() {
+  const btn = document.getElementById("btn-watchdog");
+  if (btn) { btn.disabled = true; btn.textContent = "巡检中…"; }
+  try {
+    const r = await api("/watchdog/run", { method: "POST" });
+    if (r.report) {
+      renderWatchdog(r.report);
+      toast(r.report.ok ? "全部健康巡检项通过！" : `发现 ${(r.report.alerts || []).length} 项异常`, r.report.ok ? "ok" : "err");
+    }
+  } catch (e) {
+    toast("巡检失败：" + e.message, "err");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "🩺 立即健康巡检"; }
   }
 }

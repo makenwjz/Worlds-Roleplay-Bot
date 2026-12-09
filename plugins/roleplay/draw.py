@@ -374,6 +374,7 @@ async def _build_prompts(user_desc: str, chars: list[dict] | None = None) -> dic
 _DRAW_PREFIXES = ("画：", "画:")
 _GEMINI_PREFIXES = ("精画：", "精画:", "参考画：", "参考画:")
 _ANIMA_PREFIXES = ("自由画：", "自由画:", "Anima画：", "Anima画:", "anima画：", "anima画:")
+_EDIT_PREFIXES = ("改图：", "改图:", "修图：", "修图:", "重绘：", "重绘:", "二创：", "二创:")
 _RAW_PREFIXES = ("正向提示词：", "正向提示词:",
                  "正面提示词：", "正面提示词:",
                  "正向词：", "正向词:")
@@ -388,6 +389,7 @@ def _is_draw_cmd(event: MessageEvent) -> bool:
         any(text.startswith(p) for p in _DRAW_PREFIXES)
         or any(text.startswith(p) for p in _GEMINI_PREFIXES)
         or any(text.startswith(p) for p in _ANIMA_PREFIXES)
+        or any(text.startswith(p) for p in _EDIT_PREFIXES)
         or any(text.startswith(p) for p in _RAW_PREFIXES)
     )
 
@@ -455,6 +457,14 @@ async def _handle_draw(bot: Bot, event: MessageEvent):
         if not desc:
             await draw_cmd.finish("用法：@机器人 自由画：<中文描述>（强制使用 Anima 2.9B 引擎）")
         return await _run(bot, event, desc, is_raw=False, force_engine="latent")
+
+    # 3.5) 带图/回复图片 改图与二创（Gemini 3.1 图生图）
+    if any(text.startswith(p) for p in _EDIT_PREFIXES):
+        prefix = next(p for p in _EDIT_PREFIXES if text.startswith(p))
+        desc = text[len(prefix):].strip()
+        if not desc:
+            await draw_cmd.finish("用法：带图或回复一张图片，发 `@机器人 改图：<修改要求>`\n例如：回复图片后发 `@机器人 改图：改成夜晚赛博朋克风格`")
+        return await _run_edit(bot, event, desc)
 
     # 4) 默认智能双引擎
     prefix = next(p for p in _DRAW_PREFIXES if text.startswith(p))
@@ -643,5 +653,100 @@ async def _run(bot: Bot, event: MessageEvent, desc: str, is_raw: bool, force_eng
             await draw_cmd.send(MessageSegment.image(_gif_url(3)))
         except Exception:
             await _safe_send(f"画图失败：{type(e).__name__}", "失败提示")
+    finally:
+        await _release_queue()
+
+
+async def _extract_source_images(bot: Bot, event: MessageEvent) -> list[tuple[bytes, str]]:
+    """从当前消息或被回复的消息中提取 1~2 张待修改原图，转为 <=1280px JPEG。"""
+    import httpx
+    urls: list[str] = []
+
+    def _collect_from_segs(segs):
+        for seg in segs or []:
+            stype = seg.get("type") if isinstance(seg, dict) else getattr(seg, "type", "")
+            sdata = seg.get("data") if isinstance(seg, dict) else getattr(seg, "data", {})
+            if stype == "image" and isinstance(sdata, dict):
+                u = sdata.get("url") or sdata.get("file") or ""
+                if isinstance(u, str) and u.startswith("http") and u not in urls:
+                    urls.append(u)
+
+    _collect_from_segs(event.message)
+    if not urls and getattr(event, "reply", None):
+        _collect_from_segs(event.reply.message)
+    if not urls:
+        for seg in event.message:
+            if seg.type == "reply":
+                rid = seg.data.get("id")
+                if rid:
+                    try:
+                        msg_info = await bot.call_api("get_msg", message_id=int(rid))
+                        _collect_from_segs((msg_info or {}).get("message") or [])
+                    except Exception:
+                        pass
+                break
+
+    out: list[tuple[bytes, str]] = []
+    if not urls:
+        return out
+    async with httpx.AsyncClient(timeout=18, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0", "Referer": "https://qun.qq.com/"}) as cli:
+        for u in urls[:2]:
+            try:
+                r = await cli.get(u)
+                if r.status_code == 200 and len(r.content) >= 2000:
+                    jpg = char_lookup._normalize_ref_bytes(r.content, max_side=1280)
+                    if jpg:
+                        out.append((jpg, "image/jpeg"))
+            except Exception as e:
+                logger.debug("[draw] 改图原图下载失败: %s", e)
+    return out
+
+
+async def _run_edit(bot: Bot, event: MessageEvent, desc: str):
+    """基于原图的图生图 / 改图 / 二创流程（Gemini 3.1 Flash Image）。"""
+    limit_err = await _check_limits()
+    if limit_err == "4":
+        await draw_cmd.finish(f"今日生图已达上限（{await _daily_limit()} 张），明天再来~")
+    if limit_err == "5":
+        await draw_cmd.finish("当前同时生图的请求已满（2 个），稍后再试~")
+
+    try:
+        src_imgs = await _extract_source_images(bot, event)
+        if not src_imgs:
+            await _safe_send("请带图发消息，或**回复一张带图的消息**后再发送 `@机器人 改图：<要求>` 哦~", "改图缺图")
+            return
+
+        if not await _safe_send(MessageSegment.image(_gif_url(2)), "2.gif"):
+            await _safe_send("正在改图……", "改图提示")
+
+        # 若修改要求里提到了库内角色（例如“把人物换成芙宁娜”），自动附带其官方立绘参考图
+        chars, refs = await _prepare_chars(desc)
+        img_bytes, actual_prompt = await gemini_draw.edit_image(
+            desc, src_imgs, chars=chars, ref_images=refs[:1],
+        )
+        w, h = 0, 0
+        try:
+            from PIL import Image as _PILImg
+            w, h = _PILImg.open(io.BytesIO(img_bytes)).size
+        except Exception:
+            pass
+
+        _LAST_DRAW[_sid(event)] = {
+            "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "engine": "gemini-edit",
+            "model": (await database.get_setting("gemini_draw_model", "") or gemini_draw.DEFAULT_MODEL).strip(),
+            "refs": [f"原图×{len(src_imgs)}"] + [r[0] for r in refs[:1]],
+            "size": f"{w}x{h}" if w and h else "自动",
+            "level": "safe（改图/二创）",
+            "prompt": actual_prompt,
+        }
+
+        small = _compress_image(img_bytes)
+        await draw_cmd.send(MessageSegment.image(io.BytesIO(small)))
+        logger.warning("[draw] 改图成功 %d KB (%dx%d, src=%d, refs=%d) | 要求：%s",
+                       len(small) // 1024, w, h, len(src_imgs), len(refs[:1]), desc[:40])
+    except Exception as e:
+        logger.warning("[draw] 改图失败：%s: %s", type(e).__name__, e)
+        await _safe_send(f"改图未能生成（{str(e)[:60]}），可以换个描述或换一张图试试~", "改图失败")
     finally:
         await _release_queue()

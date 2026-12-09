@@ -919,7 +919,68 @@ async def _send_emoji(sender, keyword: str) -> bool:
         return False
 
 
-chat = on_message(rule=to_me(), priority=99, block=True)
+_FOLLOWUP_STREAK: dict[str, int] = {}
+_FOLLOWUP_CUE_RE = re.compile(
+    r"(吗|呢|什么|啥|怎么|为啥|为什么|真的|假的|推荐|觉得|行吧|好吧|笑死|哈哈|确实|"
+    r"那你|你呢|还有|哪|多少|不是|算了|可以|不行|没关系|谢谢|抱歉|对不起|晚安|早安|在干嘛|吃了没|[？?])"
+)
+_FOLLOWUP_SKIP_PREFIX = ("/", "画：", "画:", "精画：", "精画:", "参考画：", "参考画:",
+                         "自由画：", "自由画:", "Anima画：", "Anima画:", "anima画：", "anima画:",
+                         "改图：", "改图:", "修图：", "修图:", "重绘：", "重绘:", "二创：", "二创:",
+                         "正向提示词：", "正向提示词:", "正面提示词：", "正面提示词:", "正向词：", "正向词:")
+
+
+async def _should_handle_chat(event: MessageEvent) -> bool:
+    """触发聊天：@机器人/私聊必然触发；群聊刚回复过某人 30 秒内，同一人自然追聊免 @ 也可接住。"""
+    sid = _get_session_id(event)
+    if event.is_tome() or not isinstance(event, GroupMessageEvent):
+        _FOLLOWUP_STREAK[sid] = 0
+        return True
+
+    uid = str(event.user_id)
+    prev = _LAST_REPLY_USER.get(sid)
+    if not prev:
+        return False
+    prev_uid, prev_ts = prev
+    now = time.monotonic()
+
+    # 如果中间有其他群友插话，或者超过 30 秒，自然终止免 @ 粘性窗口
+    if uid != prev_uid or (now - prev_ts) > 30.0:
+        if uid != prev_uid:
+            _LAST_REPLY_USER.pop(sid, None)
+            _FOLLOWUP_STREAK[sid] = 0
+        return False
+
+    # 最多连续 2 轮免 @ 追聊，防止意外无限对聊
+    if _FOLLOWUP_STREAK.get(sid, 0) >= 2:
+        return False
+
+    try:
+        if (await database.get_setting("followup_chat_enabled", "true") or "true").lower() != "true":
+            return False
+    except Exception:
+        pass
+
+    # 若消息里 @ 了其他人、含卡片/视频/图片或链接/指令，绝不抢话
+    for seg in event.message:
+        if seg.type in ("at", "json", "xml", "video", "record", "forward"):
+            return False
+    txt = event.get_plaintext().strip()
+    if not txt or len(txt) < 2 or len(txt) > 100:
+        return False
+    if txt.startswith(_FOLLOWUP_SKIP_PREFIX) or "http://" in txt or "https://" in txt:
+        return False
+
+    # 22 秒内短句追聊，或 30 秒内含明显追问/互动信号 → 自然接话
+    if ((now - prev_ts) <= 22.0 and len(txt) <= 35) or _FOLLOWUP_CUE_RE.search(txt):
+        _FOLLOWUP_STREAK[sid] = _FOLLOWUP_STREAK.get(sid, 0) + 1
+        logger.info("[CHAT] 30s免@自然追聊命中 %s@%s (第%d轮): %s", uid, sid, _FOLLOWUP_STREAK[sid], txt[:35])
+        return True
+    return False
+
+
+from nonebot.rule import Rule as _ChatRule
+chat = on_message(rule=_ChatRule(_should_handle_chat), priority=99, block=True)
 
 
 

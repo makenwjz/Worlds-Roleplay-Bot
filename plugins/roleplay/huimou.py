@@ -1027,15 +1027,25 @@ async def _answer(sender_matcher, event: MessageEvent, session_id: str, sender: 
             from core import agent_loop
             _ok, _why = await agent_loop.available()
             if _ok:
-                _ar = await agent_loop.run(
-                    question, session_id,
-                    history=_recent_history(session_id),
-                    world="gi",
-                    persona_name="灰眸",
-                    persona_style="提瓦特档案馆长与考据整理者：沉稳、克制、重实证、条理清晰；不扮演游戏角色，不谄媚灌水。",
-                    longform_on=longform_on,
-                    max_tokens_override=_mt,
-                )
+                async def _send_wait_hint():
+                    try:
+                        await asyncio.sleep(10)
+                        await sender_matcher.send('翻一下提瓦特档案查证，稍等半分钟~')
+                    except Exception:
+                        pass
+                _wait_hint_task = asyncio.create_task(_send_wait_hint())
+                try:
+                    _ar = await agent_loop.run(
+                        question, session_id,
+                        history=_recent_history(session_id),
+                        world="gi",
+                        persona_name="灰眸",
+                        persona_style="提瓦特档案馆长与考据整理者：沉稳、克制、重实证、条理清晰；不扮演游戏角色，不谄媚灌水。",
+                        longform_on=longform_on,
+                        max_tokens_override=_mt,
+                    )
+                finally:
+                    _wait_hint_task.cancel()
                 if _ar.ok:
                     answer = _ar.answer
                     _agent_sources = _ar.sources or []

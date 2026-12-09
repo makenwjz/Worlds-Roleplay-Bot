@@ -208,3 +208,85 @@ async def generate(
             logger.warning("[gemini_draw] 第%d次请求异常：%s", attempt + 1, last_err)
 
     raise GeminiDrawError(last_err or "Gemini 出图失败")
+
+
+async def edit_image(
+    user_desc: str,
+    source_images: list[tuple[bytes, str]],
+    *,
+    chars: list[dict] | None = None,
+    ref_images: list[tuple[str, bytes, str]] | None = None,
+    aspect_ratio: str = "",
+    timeout: float = 95.0,
+) -> tuple[bytes, str]:
+    """图生图 / 改图 / 二创：基于用户提供的原图（可选叠加角色官方立绘）按要求生成新图。"""
+    base, key, model = await _cfg()
+    if not base or not key:
+        raise GeminiDrawError("未配置 Gemini API 端点或密钥")
+    if not source_images:
+        raise GeminiDrawError("未提供原图")
+
+    src = source_images[:2]
+    refs = (ref_images or [])[:1]
+    parts: list[dict] = []
+    for img_b, mime in src:
+        parts.append({"inlineData": {"mimeType": mime or "image/jpeg", "data": base64.b64encode(img_b).decode("ascii")}})
+    for _, img_b, mime in refs:
+        parts.append({"inlineData": {"mimeType": mime or "image/jpeg", "data": base64.b64encode(img_b).decode("ascii")}})
+
+    prompt_lines = [
+        f"【原图说明】前 {len(src)} 张图是用户提供的待修改/二创原图。",
+    ]
+    if refs:
+        prompt_lines.append(f"【角色参考图】第 {len(src)+1} 张图是「{refs[0][0]}」的官方角色参考图，如要求替换或还原该角色，请严格保留其发色、发型、瞳色与标志特征。")
+    prompt_lines.append(f"【修改/二创要求】{user_desc.strip()}")
+    prompt_lines.append(
+        "【执行原则】在忠实保留原图主体结构、构图或人物神态的前提下，精准落实用户的修改/重绘/换装/换画风要求；"
+        "画面清晰精致、解剖自然、无多余文字或水印。"
+    )
+    prompt_text = "\n".join(prompt_lines)
+    parts.append({"text": prompt_text})
+
+    url = f"{base}/v1beta/models/{model}:generateContent"
+    headers = {
+        "Authorization": f"Bearer {key}",
+        "x-goog-api-key": key,
+        "Content-Type": "application/json",
+    }
+    gen_cfg: dict = {"responseModalities": ["TEXT", "IMAGE"]}
+    if aspect_ratio:
+        gen_cfg["imageConfig"] = {"aspectRatio": aspect_ratio}
+    body = {"contents": [{"role": "user", "parts": parts}], "generationConfig": gen_cfg}
+
+    last_err = ""
+    for attempt in range(2):
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as cli:
+                r = await cli.post(url, headers=headers, json=body)
+            if r.status_code == 400 and attempt == 0 and "imageConfig" in body["generationConfig"]:
+                body["generationConfig"].pop("imageConfig", None)
+                continue
+            if r.status_code != 200:
+                last_err = f"HTTP {r.status_code}: {r.text[:160]}"
+                if r.status_code in (400, 403):
+                    raise GeminiRefusedError(last_err)
+                continue
+            data = r.json()
+            cands = data.get("candidates") or []
+            if not cands:
+                raise GeminiRefusedError("无候选返回（可能触发安全拦截）")
+            resp_parts = ((cands[0].get("content") or {}).get("parts") or [])
+            for p in resp_parts:
+                if "inlineData" in p and (p["inlineData"] or {}).get("data"):
+                    raw = base64.b64decode(p["inlineData"]["data"])
+                    if len(raw) >= 5000:
+                        logger.info("[gemini_draw] 改图成功 %d KB (model=%s, src=%d, refs=%d)",
+                                    len(raw) // 1024, model, len(src), len(refs))
+                        return raw, prompt_text
+            raise GeminiRefusedError("模型未返回修改后的图片")
+        except GeminiRefusedError:
+            raise
+        except Exception as e:
+            last_err = f"{type(e).__name__}: {str(e)[:120]}"
+            logger.warning("[gemini_draw] 改图第%d次异常：%s", attempt + 1, last_err)
+    raise GeminiDrawError(last_err or "改图失败")
