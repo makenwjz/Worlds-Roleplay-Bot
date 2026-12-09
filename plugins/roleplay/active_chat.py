@@ -526,8 +526,12 @@ async def _capture(event: GroupMessageEvent):
     # 所有群的群消息都持久化（供群聊总结用），不受作用域限制
     # 注意：不能把 ensure_future 包在 try 里 —— 异步任务的异常不在调用点抛出，
     # except 抓不到。改成持有引用 + done_callback 里记录失败。
-    _t = asyncio.ensure_future(
-        database.record_group_message(gid, str(event.user_id), name, text))
+    async def _rec_both():
+        await database.record_group_message(gid, str(event.user_id), name, text)
+        from core import user_tracker as _ut
+        await _ut.record_activity(str(event.user_id), gid, name, text)
+
+    _t = asyncio.ensure_future(_rec_both())
     _record_tasks.add(_t)
 
     def _on_record_done(task):
@@ -666,7 +670,7 @@ async def _speak(gid, session_id, persona, recent, hits, st, p, roll, cfg):
           "不要点评「你们在聊这些啊」\n"
         + "- 不要 @ 任何人\n"
         + "- 可以配合 [图:关键词] 发一张表情包\n"
-        + "- 用 ||| 分成 1~3 条短消息，别一次说一大段"
+        + "- 默认直接说 1 句自然随口的话（就像真人突然插嘴）；只有确实要补刀或配图时才用 ||| 发第 2 条，切忌机械套路"
     )
 
     max_history = int(await database.get_setting("llm_max_history", "20"))
@@ -746,7 +750,8 @@ async def _speak(gid, session_id, persona, recent, hits, st, p, roll, cfg):
         except Exception as e:
             logger.warning(f"[active-chat] 发送失败 {gid}: {e}")
         if i < len(parts) - 1:
-            await asyncio.sleep(1.5)
+            _nxt = parts[i + 1]
+            await asyncio.sleep(min(2.8, max(0.6, 0.35 + len(_nxt) * 0.055 + random.uniform(-0.15, 0.3))))
 
     # 只有真发出去了才写历史（旧版先写库再发送，失败会留一条没人看见的话）
     if not sent_any:

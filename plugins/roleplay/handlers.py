@@ -40,7 +40,17 @@ import re
 
 
 
-from core import database, llm, vision
+from core import database, llm, vision, user_tracker, favorability
+from nonebot import get_driver as _get_driver
+
+@_get_driver().on_startup
+async def _init_tracker_and_favor():
+    try:
+        await user_tracker.init_tracker_tables()
+        await favorability.init_favorability_tables()
+        asyncio.create_task(user_tracker.sync_group_directory(force=True))
+    except Exception as _e:
+        logger.warning(f"初始化多群追踪/好感表失败: {_e}")
 
 
 
@@ -661,31 +671,13 @@ async def _score(event: MessageEvent, args: Message = CommandArg()):
     name = _disp
 
     if value is None:
-
-        # 查询（所有人可用）——当前角色对TA的好感度
-        _pm = await database.get_persona_user_memory(_pid, uid) or {}
-        fb = max(0, min(100, int(_pm.get("favorability") or 50)))
-        att = (_pm.get("attitude") or "").strip()
-
-        line = f"「{name}」在「{_cur['name']}」心里的好感度：{fb}/100"
-
-        if att:
-            line += f"\n角色对TA的印象：{att}"
-
-        if fb >= 80:
-            line += "\n（角色很喜欢TA）"
-        elif fb <= 20:
-            line += "\n（角色很讨厌TA）"
-
-        await score_cmd.finish(line)
-
-    # 设置：仅管理员
+        card = await favorability.format_favor_card(_pid, _cur["name"], uid, name)
+        await score_cmd.finish(card)
 
     if not _is_admin(event):
-
         await score_cmd.finish("权限不足：只有群主/管理员可以修改评分哦~")
 
-    await database.set_persona_user_favorability(_pid, uid, value)
+    await favorability.admin_set_favorability(_pid, uid, value, reason="群内管理员评分设置")
 
     msg = f"已把「{name}」在「{_cur['name']}」心里的好感度设为 {value}/100"
 
@@ -834,38 +826,14 @@ async def _favor(event: MessageEvent, args: Message = CommandArg()):
     name = _disp
 
     if value is None:
-
-        # 查询（所有人可用）——当前角色对TA的好感度
-
-        _pm = await database.get_persona_user_memory(_pid, uid) or {}
-
-        fb = max(0, min(100, int(_pm.get("favorability") or 50)))
-
-        att = (_pm.get("attitude") or "").strip()
-
-        line = f"「{name}」在「{_cur['name']}」心里的好感度：{fb}/100"
-
-        if att:
-
-            line += f"\n角色对TA的印象：{att}"
-
-        if fb >= 80:
-
-            line += "\n（角色很喜欢TA）"
-
-        elif fb <= 20:
-
-            line += "\n（角色很讨厌TA）"
-
-        await favor_cmd.finish(line)
+        card = await favorability.format_favor_card(_pid, _cur["name"], uid, name)
+        await favor_cmd.finish(card)
 
     # 设置：仅管理员
-
     if not _is_admin(event):
-
         await favor_cmd.finish("权限不足：只有群主/管理员可以修改好感度哦~")
 
-    await database.set_persona_user_favorability(_pid, uid, value)
+    await favorability.admin_set_favorability(_pid, uid, value, reason="群内管理员指令设置")
 
     msg = f"已把「{name}」在「{_cur['name']}」心里的好感度设为 {value}/100"
 
@@ -1302,6 +1270,7 @@ async def _chat_locked(bot: Bot, event: MessageEvent, session_id: str):
     else:
         # ── 私聊纪要（2026-11-02）：只生成纪要，不做填表 ──
         _spawn(_private_memory_tick(user_id, sender_name))
+        _spawn(user_tracker.record_activity(user_id, "private", sender_name, history_text))
 
 
 
@@ -1436,6 +1405,15 @@ async def _chat_locked(bot: Bot, event: MessageEvent, session_id: str):
         session_id, user_id, sender_name, persona["id"], "assistant", reply
     )
 
+    # 重做版好感度系统：每次互动即时更新（全群+私聊按 QQ 号贯通，按角色隔离）
+    _spawn(
+        favorability.on_interaction(
+            persona["id"], persona["name"], user_id, sender_name,
+            history_text, reply,
+            group_id=(str(event.group_id) if is_group else "private"),
+        )
+    )
+
 
 
 
@@ -1463,29 +1441,35 @@ async def _chat_locked(bot: Bot, event: MessageEvent, session_id: str):
     # 无法做到「符合人设」。详见交付报告。
     voice_audio_url = None
 
-    # 文字模式：原分段发送逻辑
-    at_sent = False  # 群聊中只在第一条文字消息上带 @
-    if True:
-        for i, part in enumerate(parts):
-            img_match = re.match(r"^\[图[:：]\s*(.+?)\s*\]$", part)
-            if img_match:
-                await _send_emoji(chat.send, img_match.group(1).strip())
-            else:
-                # 清理可能混在文字中的 [图:xxx] / [画:xxx] 标记
-                clean_part = re.sub(r"\[(图|画)[:：].*?(\]|$)", "", part, flags=re.S).strip()
-                if clean_part:
-                    try:
-                        if is_group and not at_sent:
-                            msg = MessageSegment.at(user_id) + " " + clean_part
-                            await chat.send(msg)
-                            at_sent = True
-                        else:
-                            await chat.send(clean_part)
-                    except Exception as e:
-                        logger.warning(f"消息发送失败: {e}")
+    # 拟人化发送：按字数计算自然打字节奏 + 规范拼装 @ 避免 [空消息] + 连续同人对话偶发免 @
+    at_sent = False
+    _now_m = time.monotonic()
+    _prev_u, _prev_ts = _LAST_REPLY_USER.get(session_id, ("", 0.0))
+    _skip_at = is_group and (_prev_u == user_id) and (_now_m - _prev_ts < 45.0) and (random.random() < 0.6)
+    _LAST_REPLY_USER[session_id] = (user_id, _now_m)
 
-            if i < len(parts) - 1:
-                await asyncio.sleep(1.5)
+    for i, part in enumerate(parts):
+        img_match = re.match(r"^\[图[:：]\s*(.+?)\s*\]$", part)
+        if img_match:
+            await _send_emoji(chat.send, img_match.group(1).strip())
+        else:
+            clean_part = re.sub(r"\[(图|画)[:：].*?(\]|$)", "", part, flags=re.S).strip()
+            if clean_part:
+                try:
+                    if is_group and not at_sent and not _skip_at:
+                        msg = Message([MessageSegment.at(int(user_id)), MessageSegment.text(" " + clean_part)])
+                        await chat.send(msg)
+                        at_sent = True
+                    else:
+                        await chat.send(clean_part)
+                        at_sent = True
+                except Exception as e:
+                    logger.warning(f"消息发送失败: {e}")
+
+        if i < len(parts) - 1:
+            _nxt = parts[i + 1]
+            _delay = min(3.0, max(0.55, 0.35 + len(_nxt) * 0.055 + random.uniform(-0.18, 0.35)))
+            await asyncio.sleep(_delay)
 
 
     # 成就解锁：静默记录，不主动播报（只有 /成就 <昵称> 可查看）
@@ -1956,3 +1940,39 @@ async def _maybe_analyze_user(user_id: str, session_id: str, persona_id: int, na
                 logger.warning("[memory] 水位线更新失败：%s", _e)
     except Exception as _outer:
         logger.warning("[memory] 分析流程异常：%s", _outer)
+
+
+# ── /追踪 <QQ号或昵称>（管理员查看某人多群活跃足迹与状态）────────
+track_cmd = on_command("追踪", aliases={"查人", "多群追踪"}, priority=10, block=True)
+
+
+@track_cmd.handle()
+async def _handle_track(event: MessageEvent, args: Message = CommandArg()):
+    if not _is_admin(event):
+        await track_cmd.finish("权限不足：只有管理员可以使用多群追踪。")
+    q = args.extract_plain_text().strip()
+    if not q:
+        await track_cmd.finish("用法：/追踪 <QQ号或昵称>")
+    uid = q if q.isdigit() and len(q) >= 5 else ""
+    if not uid:
+        uid, _, err = await _resolve_target_uid(q)
+        if err:
+            await track_cmd.finish(err)
+    if not uid:
+        await track_cmd.finish(f"未找到用户「{q}」的记录。")
+    rows = await user_tracker.get_user_presence(uid)
+    if not rows:
+        await track_cmd.finish(f"QQ {uid} 暂无多群活跃记录。")
+    top_st = rows[0]["status"]
+    total_msgs = sum(r["msg_count"] for r in rows)
+    lines = [
+        f"【多群人物追踪 · QQ {uid}】",
+        f"当前状态：{top_st} | 活跃群数：{len(rows)} | 累计发言：{total_msgs}",
+    ]
+    for r in rows[:6]:
+        lines.append(
+            f"· {r['group_name'][:16]}（{r['nickname'][:12]}）| {r['status']} | {r['msg_count']}条 | {r['last_active_at'][5:16]}"
+        )
+        if r.get("last_msg"):
+            lines.append(f"  最近：「{r['last_msg'][:45]}」")
+    await track_cmd.finish("\n".join(lines))

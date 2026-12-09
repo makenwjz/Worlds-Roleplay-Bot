@@ -119,6 +119,7 @@ function switchTab(name) {
   document.querySelectorAll(".tab-pane").forEach(p => p.classList.toggle("active", p.id === `tab-${name}`));
   if (name === "overview") { loadOverview(); loadSessions(); }
   else if (name === "personas") { loadLibraries(); loadPersonas(); }
+  else if (name === "tracker") { loadTrackerUsers(); }
   else if (name === "visuals") { loadVisuals(); }
   else if (name === "models" || name === "features") { loadSettings(); }
   else if (name === "conversations") { loadConversations(); }
@@ -1034,3 +1035,186 @@ document.addEventListener("DOMContentLoaded", () => {
 
   if (TOKEN) tryLogin(TOKEN);
 });
+
+
+/* ── 多群人物追踪与好感度管理 ── */
+let TR_USERS = [];
+let TR_CUR_UID = "";
+let TR_TIMER = null;
+
+function debouncedLoadTracker() {
+  clearTimeout(TR_TIMER);
+  TR_TIMER = setTimeout(loadTrackerUsers, 220);
+}
+
+function statusBadgeCls(st) {
+  if (st === "活跃中") return "ok";
+  if (st === "刚冒过泡" || st === "近期在线") return "accent";
+  if (st === "今日潜水") return "warn";
+  return "";
+}
+
+async function loadTrackerUsers() {
+  const q = document.getElementById("tr-search")?.value.trim() || "";
+  const minG = document.getElementById("tr-multi-only")?.checked ? 2 : 1;
+  try {
+    const r = await api(`/tracker/users?q=${encodeURIComponent(q)}&min_groups=${minG}&limit=100`);
+    const sm = r.summary || {};
+    TR_USERS = r.users || [];
+    document.getElementById("tr-stats").innerHTML = `
+      <div class="stat-card"><div class="stat-label"><span>已追踪 QQ 总数</span></div><div class="stat-val">${sm.total_users ?? 0}</div></div>
+      <div class="stat-card"><div class="stat-label"><span>跨群活跃用户（≥2群）</span></div><div class="stat-val">${sm.multi_group_users ?? 0}</div></div>
+      <div class="stat-card"><div class="stat-label"><span>30分钟内在线</span></div><div class="stat-val" style="color:var(--success)">${sm.active_recent ?? 0}</div></div>
+      <div class="stat-card"><div class="stat-label"><span>已建立角色好感档案</span></div><div class="stat-val">${sm.favor_records ?? 0}</div></div>
+    `;
+    const listEl = document.getElementById("tr-user-list");
+    if (!TR_USERS.length) {
+      listEl.innerHTML = `<div class="muted" style="padding:14px">未找到匹配 QQ 用户</div>`;
+      return;
+    }
+    listEl.innerHTML = TR_USERS.map(u => `
+      <div class="tr-user ${TR_CUR_UID === u.user_id ? "active" : ""}" onclick="selectTrackerUser('${esc(u.user_id)}')">
+        <div class="tr-user-head">
+          <b>${esc(u.nickname || u.user_id)}</b>
+          <span class="badge ${statusBadgeCls(u.status)}">${esc(u.status)}</span>
+        </div>
+        <div class="tr-user-sub">
+          <span class="mono">QQ ${esc(u.user_id)}</span>
+          <span class="badge accent">${u.group_count} 群</span>
+          <span>${u.total_msgs} 条</span>
+          ${u.favor_count ? `<span class="badge ok">❤️ ${u.favor_count}</span>` : ""}
+        </div>
+        <div class="tr-user-msg">${esc(u.last_group_name || "")}: ${esc(u.last_msg || "")}</div>
+      </div>
+    `).join("");
+
+    if (!TR_CUR_UID && TR_USERS.length) {
+      selectTrackerUser(TR_USERS[0].user_id);
+    }
+  } catch (e) {
+    toast("加载多群追踪失败：" + e.message, "err");
+  }
+}
+
+async function selectTrackerUser(uid) {
+  TR_CUR_UID = uid;
+  document.querySelectorAll(".tr-user").forEach(el => {
+    el.classList.toggle("active", el.getAttribute("onclick")?.includes(`'${uid}'`));
+  });
+  const box = document.getElementById("tr-detail");
+  box.innerHTML = `<div class="muted">正在加载 QQ ${esc(uid)} 的全群足迹与好感档案…</div>`;
+  try {
+    const d = await api(`/tracker/user/${encodeURIComponent(uid)}`);
+    const groups = d.groups || [];
+    const favs = d.favorability || [];
+    const msgs = d.recent_messages || [];
+    const logs = d.favor_logs || [];
+    const dispNick = (groups[0] && groups[0].nickname) || uid;
+    const totalMsgs = groups.reduce((a, g) => a + (g.msg_count || 0), 0);
+
+    box.innerHTML = `
+      <div class="panel-head">
+        <h3>🕵️ ${esc(dispNick)} <span class="badge mono">QQ ${esc(uid)}</span> <span class="badge accent">${groups.length} 个会话</span> <span class="badge">${totalMsgs} 条发言</span></h3>
+        <button class="btn-primary btn-sm" onclick="openFavModal('${esc(uid)}')">＋ 设定角色好感</button>
+      </div>
+
+      <h4 style="margin:6px 0 8px;color:var(--accent-2)">❤️ 角色好感度与关系（跨群共享 QQ 身份，按角色隔离）</h4>
+      <div class="grid-2" style="margin-bottom:14px">
+        ${favs.length ? favs.map(f => `
+          <div class="fav-card">
+            <div class="tr-user-head">
+              <b>${esc(f.persona_name)}</b>
+              <span class="badge ${f.favorability >= 75 ? "ok" : f.favorability <= 20 ? "bad" : "accent"}">${esc(f.relationship_stage)} · ${f.favorability}/100</span>
+            </div>
+            <div class="meter ${f.favorability >= 75 ? "ok" : f.favorability <= 20 ? "bad" : ""}"><div style="width:${f.favorability}%"></div></div>
+            <div style="font-size:12px" class="muted">互动 ${f.interaction_count || 0} 次 · 连续 ${f.streak_days || 0} 天 · 更新 ${esc(f.updated_at || "")}</div>
+            ${f.attitude ? `<div style="font-size:12.5px">心里话：${esc(f.attitude)}</div>` : ""}
+            ${f.mood_note ? `<div style="font-size:12px" class="muted">近期印象：${esc(f.mood_note)}</div>` : ""}
+            <div><button class="btn-ghost btn-sm" onclick="openFavModal('${esc(uid)}', ${f.persona_id}, ${f.favorability}, '${esc(f.attitude || "")}', '${esc(f.mood_note || "")}')">✏️ 调整</button></div>
+          </div>
+        `).join("") : `<div class="muted">该用户尚未建立角色好感记录（在任意群与角色对话一次即自动生成，也可点右上角手动设定）</div>`}
+      </div>
+
+      ${logs.length ? `
+        <h4 style="margin:8px 0 6px;color:var(--accent-2)">📈 近期好感变动日志</h4>
+        <div style="margin-bottom:14px">
+          ${logs.slice(0, 6).map(l => `
+            <div class="log-row">
+              <span class="badge ${l.delta > 0 ? "ok" : "bad"}">${l.delta > 0 ? "+" : ""}${l.delta}</span>
+              <b>${esc(l.persona_name)}</b>
+              <span class="mono">${l.before_val} → ${l.after_val}</span>
+              <span class="muted">${esc(l.reason)}</span>
+              <span class="muted mono" style="margin-left:auto">${esc(l.created_at)}</span>
+            </div>
+          `).join("")}
+        </div>
+      ` : ""}
+
+      <h4 style="margin:8px 0 8px;color:var(--accent-2)">🌐 多群足迹明细</h4>
+      <div class="table-wrap" style="margin-bottom:14px">
+        <table class="tbl">
+          <thead><tr><th>群名 / 群号</th><th>群名片</th><th>状态</th><th>发言数</th><th>最后发言</th></tr></thead>
+          <tbody>
+            ${groups.map(g => `
+              <tr>
+                <td><b>${esc(g.group_name)}</b><div class="muted mono" style="font-size:11px">${esc(g.group_id)}</div></td>
+                <td>${esc(g.nickname || "—")}</td>
+                <td><span class="badge ${statusBadgeCls(g.status)}">${esc(g.status)}</span></td>
+                <td>${g.msg_count}</td>
+                <td><div style="font-size:12.5px">${esc((g.last_msg || "").slice(0, 48))}</div><div class="muted mono" style="font-size:11px">${esc(g.last_active_at || "")}</div></td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>
+
+      <h4 style="margin:8px 0 8px;color:var(--accent-2)">🕒 跨群实时发言时间线（最近 25 条）</h4>
+      <div style="max-height:320px;overflow-y:auto;display:flex;flex-direction:column;gap:6px">
+        ${msgs.map(m => `
+          <div style="padding:8px 10px;background:var(--surface-2);border-radius:8px;font-size:13px">
+            <div class="tr-user-head" style="margin-bottom:3px">
+              <span><span class="badge accent">${esc(m.group_name)}</span> <b>${esc(m.sender_name || "")}</b></span>
+              <span class="muted mono" style="font-size:11.5px">${esc(m.created_at)}</span>
+            </div>
+            <div>${esc(m.content)}</div>
+          </div>
+        `).join("")}
+      </div>
+    `;
+  } catch (e) {
+    box.innerHTML = `<div class="error-text">加载详情失败：${esc(e.message)}</div>`;
+  }
+}
+
+function openFavModal(uid, pid = null, val = 50, att = "", mood = "") {
+  document.getElementById("fav-modal-title").textContent = `调整 QQ ${uid} 的好感度`;
+  document.getElementById("fav-edit-uid").value = uid;
+  const sel = document.getElementById("fav-edit-pid");
+  sel.innerHTML = (ALL_PERSONAS || []).map(p => `<option value="${p.id}">${esc(p.name)}（${esc(p.library || "")}）</option>`).join("");
+  if (pid) sel.value = String(pid);
+  document.getElementById("fav-edit-val").value = val;
+  document.getElementById("fav-edit-val-lbl").textContent = val;
+  document.getElementById("fav-edit-att").value = att;
+  document.getElementById("fav-edit-mood").value = mood;
+  document.getElementById("fav-modal").classList.remove("hidden");
+}
+
+async function saveFavorability() {
+  const uid = document.getElementById("fav-edit-uid").value;
+  const pid = parseInt(document.getElementById("fav-edit-pid").value, 10);
+  const val = parseInt(document.getElementById("fav-edit-val").value, 10);
+  const att = document.getElementById("fav-edit-att").value.trim();
+  const mood = document.getElementById("fav-edit-mood").value.trim();
+  if (!uid || !pid) return;
+  try {
+    await api("/favorability", {
+      method: "PUT",
+      body: { persona_id: pid, user_id: uid, favorability: val, attitude: att || null, mood_note: mood || null },
+    });
+    toast(`已更新好感度为 ${val}/100`);
+    closeModal("fav-modal");
+    selectTrackerUser(uid);
+  } catch (e) {
+    toast("更新失败：" + e.message, "err");
+  }
+}

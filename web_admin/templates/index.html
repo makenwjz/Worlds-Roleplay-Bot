@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>QQ 角色扮演机器人 · 控制台</title>
-  <link rel="stylesheet" href="/static/style.css?v=20261209">
+  <link rel="stylesheet" href="/static/style.css?v=20261209b">
 </head>
 <body>
 
@@ -34,6 +34,7 @@
     <nav class="nav-list">
       <button class="nav-btn active" data-tab="overview"><span class="ico">📊</span>运行总览</button>
       <button class="nav-btn" data-tab="personas"><span class="ico">🎭</span>角色管理</button>
+      <button class="nav-btn" data-tab="tracker"><span class="ico">🕵️</span>人物追踪与好感</button>
       <button class="nav-btn" data-tab="visuals"><span class="ico">🖼️</span>视觉立绘库</button>
       <button class="nav-btn" data-tab="models"><span class="ico">📚</span>模型与考据</button>
       <button class="nav-btn" data-tab="features"><span class="ico">🎨</span>画图与功能</button>
@@ -105,6 +106,34 @@
             <tbody id="ov-sessions-body"><tr><td colspan="5" class="muted">加载中…</td></tr></tbody>
           </table>
         </div>
+      </div>
+    </section>
+
+    <!-- ═══ 1.5 多群人物追踪与好感 ═══ -->
+    <section id="tab-tracker" class="tab-pane">
+      <div class="pane-header">
+        <div>
+          <h2>多群人物追踪与好感度</h2>
+          <p class="pane-sub">以 QQ 号为主键聚合全群活跃状态、跨群名片/足迹与各角色好感度印象</p>
+        </div>
+        <div class="pane-actions">
+          <button class="btn-ghost" onclick="loadTrackerUsers()">🔄 刷新追踪</button>
+        </div>
+      </div>
+
+      <div id="tr-stats" class="grid-4" style="margin-bottom:14px"></div>
+
+      <div class="search-bar">
+        <input type="text" id="tr-search" placeholder="输入 QQ 号 / 群昵称 / 最近发言搜索…" oninput="debouncedLoadTracker()">
+        <label class="toggle-label" style="white-space:nowrap">
+          <input type="checkbox" id="tr-multi-only" checked onchange="loadTrackerUsers()">
+          <span>仅看跨群（≥2群）</span>
+        </label>
+      </div>
+
+      <div class="tracker-layout">
+        <div id="tr-user-list" class="tracker-list"><div class="muted" style="padding:14px">加载中…</div></div>
+        <div id="tr-detail" class="panel"><div class="muted">点击左侧任意 QQ 用户查看跨群足迹、实时发言时间线与好感度档案</div></div>
       </div>
     </section>
 
@@ -927,7 +956,33 @@
   </div>
 </div>
 
+<!-- ═══ 弹窗：调整角色好感度 ═══ -->
+<div id="fav-modal" class="overlay hidden">
+  <div class="modal-card" style="max-width:520px">
+    <div class="modal-header">
+      <h3 id="fav-modal-title">调整好感度</h3>
+      <button class="btn-close" onclick="closeModal('fav-modal')">&times;</button>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="fav-edit-uid">
+      <div class="form-row">
+        <div class="form-group"><label>目标角色</label><select id="fav-edit-pid"></select></div>
+        <div class="form-group">
+          <label>好感度 (<span id="fav-edit-val-lbl">50</span>/100)</label>
+          <input type="range" id="fav-edit-val" min="0" max="100" step="1" value="50" oninput="document.getElementById('fav-edit-val-lbl').textContent=this.value">
+        </div>
+      </div>
+      <div class="form-group"><label>角色心里话（attitude）</label><textarea id="fav-edit-att" rows="3" placeholder="第一人称写角色对 TA 的真实印象…"></textarea></div>
+      <div class="form-group"><label>近期情绪印象（mood_note）</label><input type="text" id="fav-edit-mood" placeholder="例如：刚聊得很开心 / 刚才说话有点冲"></div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-ghost" onclick="closeModal('fav-modal')">取消</button>
+      <button class="btn-primary" onclick="saveFavorability()">保存好感度</button>
+    </div>
+  </div>
+</div>
+
 <div id="toast-box"></div>
-<script src="/static/app.js?v=20261209"></script>
+<script src="/static/app.js?v=20261209b"></script>
 </body>
 </html>

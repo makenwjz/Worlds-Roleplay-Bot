@@ -1185,3 +1185,140 @@ async def probe_endpoint_test(body: ProbeTestIn):
         return {"ok": False, "model": model, "status": r.status_code, "latency_ms": ms, "preview": r.text[:220]}
     except Exception as e:
         return {"ok": False, "model": model, "status": 0, "latency_ms": int((time.monotonic() - t0) * 1000), "preview": str(e)[:180]}
+
+
+# ── 多群人物追踪 & 重做版好感度管理 ──────────────────────────
+
+class FavorabilityUpdateIn(BaseModel):
+    persona_id: int
+    user_id: str
+    favorability: int
+    attitude: str | None = None
+    mood_note: str | None = None
+    reason: str = "后台手动调整"
+
+
+@router.get("/tracker/users", dependencies=[Depends(_check_auth)])
+async def tracker_list_users(q: str = "", min_groups: int = 1, limit: int = 80):
+    import asyncio, sqlite3
+    from core import user_tracker as _ut
+    base_data = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+    limit = max(1, min(200, limit))
+    min_groups = max(1, min_groups)
+
+    def _query():
+        c = sqlite3.connect(f"file:{os.path.join(base_data, 'bot.db')}?mode=ro", uri=True, timeout=5)
+        c.row_factory = sqlite3.Row
+        summary = {
+            "total_users": c.execute("SELECT COUNT(DISTINCT user_id) FROM user_group_presence").fetchone()[0],
+            "multi_group_users": c.execute(
+                "SELECT COUNT(*) FROM (SELECT user_id FROM user_group_presence WHERE group_id != 'private' GROUP BY user_id HAVING COUNT(DISTINCT group_id) >= 2)"
+            ).fetchone()[0],
+            "favor_records": c.execute("SELECT COUNT(*) FROM persona_user_memory").fetchone()[0],
+        }
+        conds, vals = ["1=1"], []
+        if q.strip():
+            like = f"%{q.strip()}%"
+            conds.append("(p.user_id LIKE ? OR p.nickname LIKE ? OR p.last_msg LIKE ?)")
+            vals.extend([like, like, like])
+        where = " AND ".join(conds)
+        rows = c.execute(
+            f"""SELECT p.user_id,
+                       COUNT(DISTINCT CASE WHEN p.group_id != 'private' THEN p.group_id END) AS group_count,
+                       SUM(p.msg_count) AS total_msgs,
+                       MAX(p.last_active_at) AS last_active_at,
+                       (SELECT p2.nickname FROM user_group_presence p2 WHERE p2.user_id = p.user_id ORDER BY p2.last_active_at DESC LIMIT 1) AS nickname,
+                       (SELECT COALESCE(NULLIF(g.group_name,''), p2.group_name, p2.group_id)
+                        FROM user_group_presence p2 LEFT JOIN group_directory g ON g.group_id = p2.group_id
+                        WHERE p2.user_id = p.user_id ORDER BY p2.last_active_at DESC LIMIT 1) AS last_group_name,
+                       (SELECT p2.last_msg FROM user_group_presence p2 WHERE p2.user_id = p.user_id ORDER BY p2.last_active_at DESC LIMIT 1) AS last_msg,
+                       (SELECT COUNT(*) FROM persona_user_memory m WHERE m.user_id = p.user_id) AS favor_count
+                FROM user_group_presence p
+                WHERE {where}
+                GROUP BY p.user_id
+                HAVING COUNT(DISTINCT CASE WHEN p.group_id != 'private' THEN p.group_id END) >= ?
+                ORDER BY last_active_at DESC
+                LIMIT ?""",
+            (*vals, min_groups, limit),
+        ).fetchall()
+        c.close()
+        items = []
+        active_now = 0
+        for r in rows:
+            d = dict(r)
+            st, mins = _ut._status_from_dt(d.get("last_active_at") or "")
+            d["status"] = st
+            d["idle_minutes"] = mins
+            if mins <= 30:
+                active_now += 1
+            items.append(d)
+        summary["active_recent"] = active_now
+        return summary, items
+
+    summary, items = await asyncio.to_thread(_query)
+    return {"ok": True, "summary": summary, "users": items}
+
+
+@router.get("/tracker/user/{user_id}", dependencies=[Depends(_check_auth)])
+async def tracker_user_detail(user_id: str):
+    import asyncio, sqlite3
+    from core import user_tracker as _ut, favorability as _fav
+    uid = user_id.strip()
+    groups = await _ut.get_user_presence(uid)
+    base_data = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+
+    def _detail():
+        c = sqlite3.connect(f"file:{os.path.join(base_data, 'bot.db')}?mode=ro", uri=True, timeout=5)
+        c.row_factory = sqlite3.Row
+        msgs = [dict(r) for r in c.execute(
+            """SELECT gm.group_id, COALESCE(NULLIF(g.group_name,''), gm.group_id) AS group_name,
+                      gm.sender_name, gm.content, gm.created_at
+               FROM group_messages gm
+               LEFT JOIN group_directory g ON g.group_id = gm.group_id
+               WHERE gm.user_id = ?
+               ORDER BY gm.id DESC LIMIT 25""",
+            (uid,),
+        ).fetchall()]
+
+        favs = []
+        for r in c.execute(
+            """SELECT m.persona_id, COALESCE(p.name, '#' || m.persona_id) AS persona_name,
+                      m.favorability, m.relationship_stage, m.attitude, m.mood_note,
+                      m.interaction_count, m.streak_days, m.updated_at
+               FROM persona_user_memory m
+               LEFT JOIN personas p ON p.id = m.persona_id
+               WHERE m.user_id = ?
+               ORDER BY m.updated_at DESC""",
+            (uid,),
+        ).fetchall():
+            d = dict(r)
+            fb = int(d.get("favorability") if d.get("favorability") is not None else 50)
+            st, _ = _fav.stage_for(fb)
+            if not d.get("relationship_stage"):
+                d["relationship_stage"] = st
+            favs.append(d)
+
+        logs = [dict(r) for r in c.execute(
+            """SELECT l.persona_id, COALESCE(p.name, '#' || l.persona_id) AS persona_name,
+                      l.delta, l.before_val, l.after_val, l.reason, l.source, l.created_at
+               FROM favorability_logs l
+               LEFT JOIN personas p ON p.id = l.persona_id
+               WHERE l.user_id = ?
+               ORDER BY l.id DESC LIMIT 15""",
+            (uid,),
+        ).fetchall()]
+        c.close()
+        return msgs, favs, logs
+
+    msgs, favs, logs = await asyncio.to_thread(_detail)
+    return {"ok": True, "user_id": uid, "groups": groups, "recent_messages": msgs, "favorability": favs, "favor_logs": logs}
+
+
+@router.put("/favorability", dependencies=[Depends(_check_auth)])
+async def update_favorability_admin(body: FavorabilityUpdateIn):
+    from core import favorability as _fav
+    res = await _fav.admin_set_favorability(
+        body.persona_id, body.user_id, body.favorability,
+        attitude=body.attitude, mood_note=body.mood_note, reason=body.reason,
+    )
+    return {"ok": True, **res}
