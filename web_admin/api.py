@@ -1322,3 +1322,67 @@ async def update_favorability_admin(body: FavorabilityUpdateIn):
         attitude=body.attitude, mood_note=body.mood_note, reason=body.reason,
     )
     return {"ok": True, **res}
+
+
+# ── 实时日志查看 & 健康巡检报告 ─────────────────────────────
+
+@router.get("/logs", dependencies=[Depends(_check_auth)])
+async def get_live_logs(module: str = "all", lines: int = 150):
+    import asyncio, subprocess
+    lines = max(20, min(500, lines))
+    mod = (module or "all").strip().lower()
+
+    def _read():
+        raw_n = lines * 4 if mod != "all" else lines
+        try:
+            out = subprocess.check_output(
+                ["journalctl", "-u", "qq-roleplay-bot", "-n", str(raw_n), "--no-pager", "-o", "short-iso"],
+                timeout=6, text=True, stderr=subprocess.STDOUT,
+            )
+        except Exception as e:
+            return [f"读取 journalctl 失败: {e}"]
+        all_lines = [ln for ln in out.splitlines() if "Matcher(" not in ln]
+        pats = {
+            "chat": ("chat", "handlers", "llm", "active-chat"),
+            "draw": ("draw", "gemini_draw", "latent", "prompt_gen", "charlookup"),
+            "video": ("[video]", "video_dl"),
+            "lore": ("huimou", "灰眸", "demiurge", "德谬歌", "fairy", "agent"),
+            "favor": ("favor", "tracker", "memory", "[mem]"),
+            "error": ("error", "warning", "traceback", "exception", "失败", "超时"),
+        }
+        if mod in pats:
+            kws = pats[mod]
+            all_lines = [ln for ln in all_lines if any(k in ln.lower() for k in kws)]
+        return all_lines[-lines:]
+
+    log_lines = await asyncio.to_thread(_read)
+    return {"ok": True, "module": mod, "count": len(log_lines), "lines": log_lines}
+
+
+@router.get("/watchdog", dependencies=[Depends(_check_auth)])
+async def get_watchdog_report():
+    fp = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "health_report.json")
+    if not os.path.isfile(fp):
+        return {"ok": True, "report": None}
+    try:
+        with open(fp, "r", encoding="utf-8") as f:
+            return {"ok": True, "report": json.load(f)}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+@router.post("/watchdog/run", dependencies=[Depends(_check_auth)])
+async def run_watchdog_now():
+    import asyncio, sys
+    root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    script = os.path.join(root_dir, "tools", "health_watchdog.py")
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, script,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, cwd=root_dir,
+    )
+    out, _ = await asyncio.wait_for(proc.communicate(), timeout=60)
+    txt = (out or b"").decode("utf-8", errors="ignore")
+    try:
+        return {"ok": True, "report": json.loads(txt)}
+    except Exception:
+        return {"ok": proc.returncode == 0, "raw": txt[-500:]}
