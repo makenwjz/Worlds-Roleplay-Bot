@@ -221,7 +221,7 @@ async def on_interaction(
             reason = "态度敷衍带刺"
             mood_note = "刚才对方语气有点冲"
         # ③ 冲突后诚恳道歉
-        elif old_fb < 45 and _APOLOGY_RE.search(txt):
+        elif (old_fb <= 48 or "难听" in mood_note or "冲" in mood_note) and _APOLOGY_RE.search(txt):
             if now_mono - last_pos >= 120:
                 raw_delta = 4 if old_fb > 0 else 8
                 reason = "诚恳道歉缓和关系"
@@ -239,7 +239,9 @@ async def on_interaction(
 
         delta = _apply_diminishing(old_fb, raw_delta)
         new_fb = max(0, min(100, old_fb + delta))
-        if delta > 0:
+        if delta < 0:
+            _LAST_POS_TS.pop(key, None)
+        elif delta > 0:
             _LAST_POS_TS[key] = now_mono
             _DAILY_POS[day_key] = daily_pos + delta
 
