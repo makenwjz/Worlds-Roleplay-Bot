@@ -831,7 +831,7 @@ async def get_persona_user_memory(persona_id: int, user_id: str) -> dict | None:
     async with _connect() as db:
         db.row_factory = aiosqlite.Row
         cur = await db.execute(
-            "SELECT m.persona_id, m.user_id, m.analysis, m.attitude, m.favorability, m.relationship_stage, m.gong_shou, u.name "
+            "SELECT m.persona_id, m.user_id, m.analysis, m.attitude, m.favorability, m.relationship_stage, m.gong_shou, m.interaction_count, m.streak_days, m.mood_note, u.name "
             "FROM persona_user_memory m LEFT JOIN user_profiles u ON m.user_id = u.user_id "
             "WHERE m.persona_id = ? AND m.user_id = ?",
             (persona_id, user_id),
