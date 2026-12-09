@@ -18,7 +18,6 @@ from . import submit  # noqa: E402, F401
 from . import draw  # noqa: E402, F401
 from . import video  # noqa: E402, F401
 from . import summary  # noqa: E402, F401
-from . import trpg  # noqa: E402, F401
 from . import analyzer  # noqa: E402, F401
 from . import liquid  # noqa: E402, F401
 from . import huimou  # noqa: E402, F401

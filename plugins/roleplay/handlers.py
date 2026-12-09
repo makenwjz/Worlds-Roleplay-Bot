@@ -751,17 +751,7 @@ async def _achievements(event: MessageEvent, args: Message = CommandArg()):
     role_achs = [a for a in unlocked if a.get("category") == "role"]
 
     global_achs = [a for a in unlocked if a.get("category") == "global"]
-
-    trpg_achs = [a for a in unlocked if a.get("category") == "trpg"]
-
     lines = [f"🏆 「{target_name}」的成就（共 {len(unlocked)} 个）"]
-
-    if trpg_achs:
-
-        lines.append("\n⚔️ 跑团称号：")
-
-        lines.append(" ".join(f"{a.get('icon', '🏅')}{a['title']}" for a in trpg_achs))
-
     if role_achs:
 
         # 按角色分组展示

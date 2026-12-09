@@ -107,55 +107,28 @@ class LibraryRenameIn(BaseModel):
 
 
 class SettingsIn(BaseModel):
-    llm_api_base: str | None = None
-    llm_api_key: str | None = None
-    llm_model: str | None = None
-    llm_primary_base: str | None = None
-    llm_primary_key: str | None = None
-    llm_primary_model: str | None = None
-    trpg_api_base: str | None = None
-    trpg_api_key: str | None = None
-    trpg_model: str | None = None
-    trpg_temperature: float | None = None
-    llm_temperature: float | None = None
-    llm_max_history: int | None = None
-    jailbreak_prompt: str | None = None
-    private_action_mode: bool | None = None
-    vision_enabled: bool | None = None
-    vision_api_base: str | None = None
-    vision_model: str | None = None
-    vision_custom_key: str | None = None
-    napcat_container: str | None = None
-    obey_keyword: str | None = None
-    submit_audit_group: str | None = None
-    video_blacklist_groups: str | None = None
-    video_whitelist_groups: str | None = None
-    video_dl_mode: str | None = None
-    active_chat_enabled: bool | None = None
-    active_chat_min_cooldown_min: int | None = None
-    active_chat_max_cooldown_min: int | None = None
-    active_chat_prob: float | None = None
-    active_chat_join_threshold: int | None = None
-    active_chat_check_min: int | None = None
-    active_chat_check_max: int | None = None
-    active_chat_group_mode: str | None = None
-    active_chat_groups: str | None = None
-    analyze_groups: str | None = None
-    known_user_facts: str | None = None
-    voice_enabled: bool | None = None
-    voice_base: str | None = None
-    voice_mode: str | None = None
-    voice_prob: float | None = None
-    voice_cooldown_min: int | None = None
-    voice_min_len: int | None = None
-    voice_guarantee: int | None = None
-    voice_warp_prob: float | None = None
+    """支持全量系统配置的更新请求（兼容 pydantic v1/v2 额外字段）。"""
+    class Config:
+        extra = "allow"
+    model_config = {"extra": "allow"}
 
-    # ── 生图设置 ──
-    draw_daily_limit: str | None = None
-    draw_engine: str | None = None
-    latent_draw_key: str | None = None
-    latent_draw_base: str | None = None
+
+class SessionSwitchIn(BaseModel):
+    persona_id: int
+    clear_history: bool = True
+
+
+class VisualUpdateIn(BaseModel):
+    danbooru_tag: str = ""
+    gender: str = "unknown"
+    ref_url: str = ""
+    visual_desc: str = ""
+
+
+class ProbeTestIn(BaseModel):
+    target: str = "llm"   # llm | agent | gemini_draw | vision
+    message: str = "请简短回复OK二字"
+
 
 class CardImportIn(BaseModel):
     """角色卡导入请求 — 接受 SillyTavern v1/v2/v3 JSON 或纯角色数据。"""
@@ -562,7 +535,11 @@ def _png_text_value(ctype: str, chunk: bytes) -> dict | None:
         key, _, text = chunk.decode("latin1").partition("\x00")
         if key != "chara":
             return None
-        return json.loads(text)
+        try:
+            return json.loads(text)
+        except Exception:
+            import base64 as _b64
+            return json.loads(_b64.b64decode(text).decode("utf-8"))
     if ctype == "zTXt":
         key, _, rest = chunk.partition(b"\x00")
         if key != b"chara" or not rest:
@@ -601,55 +578,107 @@ async def import_png_card(file: UploadFile = File(...), library: str = Form("未
     return persona
 
 
-# ── 设置 ──────────────────────────────────────────────────
+# ── 设置（覆盖全部 120+ 运行项，仅对密钥/密码打码）──────────
 
+_SECRET_FIELDS = {
+    "llm_api_key", "llm_primary_key", "agent_api_key",
+    "vision_custom_key", "gemini_draw_key", "latent_draw_key",
+    "nai_draw_key", "napcat_http_token", "nsfw_site_password",
+}
+
+_ALLOWED_SETTINGS = {
+    # 主聊天 LLM
+    "llm_api_base", "llm_api_key", "llm_model", "llm_fallback_model",
+    "llm_primary_base", "llm_primary_key", "llm_primary_model",
+    "llm_temperature", "llm_max_history", "llm_max_tokens",
+    "llm_thinking_mode", "llm_thinking_budget",
+    "llm_web_enabled", "llm_politics_guard",
+    "llm_emoji_keep_prob", "llm_max_segments", "llm_max_segments_busy",
+    "llm_reply_busy_count", "llm_reply_busy_window_sec",
+    "jailbreak_prompt", "living_prompt", "private_action_mode",
+    # 视觉识图
+    "vision_enabled", "vision_api_base", "vision_model", "vision_custom_key",
+    # 双引擎画图 & 图站
+    "draw_engine", "draw_daily_limit", "draw_jailbreak_prompt",
+    "gemini_draw_model", "gemini_draw_base", "gemini_draw_key",
+    "latent_draw_base", "latent_draw_key",
+    "nsfw_site_password",
+    # 考据 Agent + 三界档案（灰眸 / 德缪歌 / Fairy）
+    "agent_api_base", "agent_api_key", "agent_model",
+    "agent_max_turns", "agent_max_calls", "agent_budget_sec",
+    "agent_max_tokens", "agent_temperature",
+    "lore_v2_enabled", "lore_v2_budget",
+    "huimou_enabled", "huimou_engine", "huimou_agent_enabled",
+    "huimou_model", "huimou_lite_model", "huimou_temperature",
+    "huimou_max_docs", "huimou_quote_docs", "huimou_local_corpus",
+    "huimou_image_mode", "huimou_image_scale", "huimou_longform_enabled",
+    "huimou_groups",
+    "demiu_enabled", "demiu_engine", "demiu_model", "demiu_lite_model",
+    "demiu_temperature", "demiu_max_docs", "demiu_image_mode",
+    "demiu_image_scale", "demiu_longform_enabled", "demiu_groups",
+    "fairy_enabled", "fairy_engine", "fairy_model", "fairy_lite_model",
+    "fairy_temperature", "fairy_max_docs", "fairy_local_chars",
+    "fairy_max_chars", "fairy_max_msgs", "fairy_image_mode",
+    "fairy_image_scale", "fairy_web_search", "fairy_longform_enabled",
+    "fairy_groups",
+    # 群聊主动发言
+    "active_chat_enabled", "active_chat_dry_run",
+    "active_chat_min_cooldown_min", "active_chat_max_cooldown_min",
+    "active_chat_prob", "active_chat_reply_chance",
+    "active_chat_join_threshold", "active_chat_daily_cap",
+    "active_chat_min_gap_min", "active_chat_check_min", "active_chat_check_max",
+    "active_chat_quiet_start", "active_chat_quiet_end",
+    "active_chat_group_mode", "active_chat_groups", "active_chat_persona_quiet",
+    # 记忆与用户分析
+    "memory_analyze_enabled", "memory_analyze_model", "memory_analyze_threshold",
+    "memory_max_new_msgs", "memory_min_interval_sec", "memory_analyze_blacklist",
+    "analyze_groups", "known_user_facts",
+    # 视频解析
+    "video_dl_mode", "video_whitelist_groups", "video_blacklist_groups",
+    # 群赞互动
+    "like_enabled", "like_times", "like_daily_limit",
+    "like_cooldown_sec", "like_reply_enabled",
+    # 语音 TTS
+    "voice_enabled", "voice_base", "voice_mode", "voice_prob",
+    "voice_cooldown_min", "voice_min_len", "voice_guarantee",
+    "voice_warp_prob", "voice_force", "voice_trigger_words",
+    # 协议端与杂项
+    "napcat_container", "napcat_http_port", "napcat_http_token",
+    "obey_keyword", "submit_audit_group",
+}
+
+
+def _mask_settings(raw: dict) -> dict:
+    out = dict(raw)
+    for k in _SECRET_FIELDS:
+        if out.get(k):
+            out[k] = "********"
+    return out
 
 
 @router.get("/settings", dependencies=[Depends(_check_auth)])
 async def get_settings():
     s = await database.get_all_settings()
-    # 地址与模型不回显（防止后台页面泄露配置）
-    if s.get("llm_api_base"):
-        s["llm_api_base"] = "********"
-    if s.get("llm_model"):
-        s["llm_model"] = "********"
-    if s.get("llm_primary_base"):
-        s["llm_primary_base"] = "********"
-    if s.get("llm_primary_model"):
-        s["llm_primary_model"] = "********"
-    if s.get("llm_primary_key"):
-        s["llm_primary_key"] = "********"
-    if s.get("llm_api_key"):
-        s["llm_api_key"] = "********"
-    if s.get("trpg_api_base"):
-        s["trpg_api_base"] = "********"
-    if s.get("trpg_model"):
-        s["trpg_model"] = "********"
-    if s.get("trpg_api_key"):
-        s["trpg_api_key"] = "********"
-    # 生图：只隐藏密钥，其余（上限/引擎/地址）正常回显
-    if s.get("latent_draw_key"):
-        s["latent_draw_key"] = "********"
-    return s
-
-
-# 打码/空值不回写，避免隐藏字段被误清空
-_HIDDEN_FIELDS = {"llm_api_base", "llm_model", "llm_primary_base", "llm_primary_model", "llm_primary_key", "llm_api_key",
-                  "trpg_api_base", "trpg_api_key", "trpg_model",
-    "latent_draw_key",
-}
+    return _mask_settings(s)
 
 
 @router.put("/settings", dependencies=[Depends(_check_auth)])
 async def update_settings(body: SettingsIn):
     data = _dump(body, exclude_none=True)
+    updated = []
     for k, v in data.items():
-        if k in _HIDDEN_FIELDS and (v in ("", "********")):
+        if k not in _ALLOWED_SETTINGS:
             continue
+        if k in _SECRET_FIELDS:
+            if v in ("", "********"):
+                continue
+            if v == "__CLEAR__":
+                v = ""
         if isinstance(v, bool):
-            v = str(v).lower()  # 布尔值统一存 "true"/"false"（小写）
+            v = str(v).lower()
         await database.set_setting(k, str(v))
-    return await database.get_all_settings()
+        updated.append(k)
+    return {"ok": True, "updated": len(updated), "settings": _mask_settings(await database.get_all_settings())}
 
 
 # ── 对话记录 ──────────────────────────────────────────────
@@ -657,6 +686,12 @@ async def update_settings(body: SettingsIn):
 @router.get("/conversations", dependencies=[Depends(_check_auth)])
 async def list_conversations(session_id: str | None = None, limit: int = 100):
     return await database.list_conversations(session_id, limit)
+
+
+@router.delete("/conversations/{session_id}", dependencies=[Depends(_check_auth)])
+async def clear_session_conversations(session_id: str):
+    await database.clear_history(session_id)
+    return {"ok": True, "session_id": session_id}
 
 
 # ── 健康检查 ──────────────────────────────────────────────
@@ -792,155 +827,363 @@ async def franchise_verify(franchise: str = "genshin", refresh: bool = False):
     except Exception as e:
         raise HTTPException(502, f"官网验证失败: {e}")
 
+# ── 运行总览（Dashboard）─────────────────────────────────
 
-# ── 跑团（匕首心 TPRG）独立调试与局记录 ──────────────────────────
+@router.get("/overview", dependencies=[Depends(_check_auth)])
+async def get_overview():
+    import asyncio, shutil, sqlite3, httpx
 
-def _mask_base_url(base: str) -> str:
-    """API 地址脱敏展示：保留协议+主机+路径，去掉 query/fragment。"""
-    if not base:
-        return ""
-    base = str(base).strip()
+    s = await database.get_all_settings()
+
+    # 1) OneBot 登录态
+    bot_info = {"online": False, "user_id": "", "nickname": ""}
     try:
-        from urllib.parse import urlsplit, urlunsplit
-        p = urlsplit(base)
-        if p.scheme:
-            return urlunsplit((p.scheme, p.netloc, p.path, "", ""))
+        port = (s.get("napcat_http_port") or "3000").strip()
+        tok = (s.get("napcat_http_token") or "").strip()
+        hdrs = {"Authorization": f"Bearer {tok}"} if tok else {}
+        async with httpx.AsyncClient(timeout=3) as cli:
+            r = await cli.get(f"http://127.0.0.1:{port}/get_login_info", headers=hdrs)
+            if r.status_code == 200:
+                d = (r.json().get("data") or {})
+                bot_info = {
+                    "online": bool(d.get("user_id")),
+                    "user_id": str(d.get("user_id") or ""),
+                    "nickname": str(d.get("nickname") or ""),
+                }
     except Exception:
         pass
-    return base[:120]
 
+    # 2) 系统资源（内存 / 磁盘 / 运行时长）
+    sys_info = {}
+    try:
+        du = shutil.disk_usage("/")
+        sys_info["disk_total_gb"] = round(du.total / (1024**3), 1)
+        sys_info["disk_used_gb"] = round(du.used / (1024**3), 1)
+        sys_info["disk_free_gb"] = round(du.free / (1024**3), 1)
+        sys_info["disk_pct"] = round(du.used * 100.0 / du.total, 1)
+    except Exception:
+        pass
+    try:
+        mem = {}
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            for ln in f:
+                parts = ln.split()
+                if len(parts) >= 2:
+                    mem[parts[0].rstrip(":")] = int(parts[1])
+        mt = mem.get("MemTotal", 0)
+        ma = mem.get("MemAvailable", 0)
+        if mt > 0:
+            sys_info["mem_total_mb"] = round(mt / 1024)
+            sys_info["mem_avail_mb"] = round(ma / 1024)
+            sys_info["mem_used_mb"] = round((mt - ma) / 1024)
+            sys_info["mem_pct"] = round((mt - ma) * 100.0 / mt, 1)
+        with open("/proc/uptime", encoding="utf-8") as f:
+            up_sec = int(float(f.read().split()[0]))
+            sys_info["uptime_days"] = up_sec // 86400
+            sys_info["uptime_hours"] = (up_sec % 86400) // 3600
+    except Exception:
+        pass
 
-class TrpgTestIn(BaseModel):
-    message: str = "我检查了一下四周，想搞清楚这个房间发生过什么。"
-    system_prompt: str = ""
-    temperature: float | None = None
+    # 3) 数据库与三大考据语料库统计
+    def _read_db_stats():
+        stats = {}
+        corpus = {}
+        base_data = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+        try:
+            c = sqlite3.connect(f"file:{os.path.join(base_data, 'bot.db')}?mode=ro", uri=True, timeout=5)
+            stats["personas"] = c.execute("SELECT COUNT(*) FROM personas").fetchone()[0]
+            stats["libraries"] = c.execute("SELECT COUNT(*) FROM libraries").fetchone()[0]
+            stats["sessions"] = c.execute("SELECT COUNT(*) FROM session_state").fetchone()[0]
+            stats["conversations"] = c.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
+            stats["group_messages"] = c.execute("SELECT COUNT(*) FROM group_messages").fetchone()[0]
+            try:
+                stats["visuals_total"] = c.execute("SELECT COUNT(*) FROM character_visuals").fetchone()[0]
+                stats["visuals_ref"] = c.execute("SELECT COUNT(*) FROM character_visuals WHERE ref_url != ''").fetchone()[0]
+                stats["visuals_tag"] = c.execute("SELECT COUNT(*) FROM character_visuals WHERE danbooru_tag != ''").fetchone()[0]
+            except Exception:
+                stats["visuals_total"] = stats["visuals_ref"] = stats["visuals_tag"] = 0
+            c.close()
+        except Exception:
+            pass
 
+        for key, rel, sql in [
+            ("lore_v2_worlds", "lore_v2/lore_v2.db", "SELECT world, COUNT(*) FROM doc GROUP BY world"),
+            ("lore_v2_chunks", "lore_v2/lore_v2.db", "SELECT COUNT(*) FROM chunk"),
+            ("gi_corpus", "gi_corpus/gi_corpus.db", "SELECT COUNT(*) FROM docs"),
+            ("hsr_corpus", "hsr_corpus/hsr_corpus.db", "SELECT COUNT(*) FROM docs"),
+            ("zzz_corpus", "zzz_corpus/zzz_corpus.db", "SELECT COUNT(*) FROM docs"),
+        ]:
+            fp = os.path.join(base_data, rel)
+            if not os.path.isfile(fp):
+                continue
+            try:
+                cc = sqlite3.connect(f"file:{fp}?mode=ro", uri=True, timeout=5)
+                rows = cc.execute(sql).fetchall()
+                cc.close()
+                if key == "lore_v2_worlds":
+                    for w, cnt in rows:
+                        corpus[f"lore_v2_{w}"] = cnt
+                else:
+                    corpus[key] = rows[0][0] if rows else 0
+            except Exception:
+                pass
+        return stats, corpus
 
-class TrpgSessionUpdateIn(BaseModel):
-    session_id: str
-    ending: str | None = None
-    summary: str | None = None
-    titles: str | None = None   # JSON 字符串或文本
-    players: str | None = None  # JSON 字符串
+    stats, corpus = await asyncio.to_thread(_read_db_stats)
 
-
-@router.get("/trpg/config", dependencies=[Depends(_check_auth)])
-async def trpg_llm_config():
-    """跑团 KP 专用 LLM 配置（打码展示，判断是否走独立接口）。"""
-    from core import llm as _llm
-    c = await _llm.trpg_effective_config()
     return {
         "ok": True,
-        "mode": c["mode"],
-        "mode_text": "跑团独立接口" if c["mode"] == "dedicated" else "跟随主 LLM 配置",
-        "base": _mask_base_url(c["base"]),
-        "model": c["model"] or "",
-        "temperature": c["temperature"],
-        "fallback_base": _mask_base_url(c.get("primary_base") or ""),
-        "fallback_model": c.get("primary_model") or "",
+        "bot": bot_info,
+        "system": sys_info,
+        "stats": stats,
+        "corpus": corpus,
+        "active_models": {
+            "llm_model": s.get("llm_model", ""),
+            "llm_fallback_model": s.get("llm_fallback_model", ""),
+            "agent_model": s.get("agent_model", ""),
+            "draw_engine": s.get("draw_engine", "auto"),
+            "gemini_draw_model": s.get("gemini_draw_model", "") or "agy-gemini-3.1-flash-image",
+            "vision_model": s.get("vision_model", ""),
+            "huimou_engine": s.get("huimou_engine", "agent"),
+            "demiu_engine": s.get("demiu_engine", "agent"),
+            "fairy_engine": s.get("fairy_engine", "agent"),
+        },
     }
 
 
-@router.post("/trpg/test", dependencies=[Depends(_check_auth)])
-async def trpg_llm_test(body: TrpgTestIn):
-    """调试：向跑团 API 发一条探测消息，返回原始回复与耗时。"""
-    from core import llm as _llm
-    start = time.time()
-    prompt = body.system_prompt.strip() if (body.system_prompt or "").strip() else ""
-    if not prompt:
-        try:
-            from plugins.roleplay import trpg as _trpg_mod
-            prompt = getattr(_trpg_mod, "_KP_SYSTEM", "")
-        except Exception:
-            prompt = "你是克洛琳德，匕首心跑团的守密人。请用中文简要回应。"
+# ── 活跃群/私聊会话管理 ────────────────────────────────────
+
+@router.get("/sessions", dependencies=[Depends(_check_auth)])
+async def list_sessions():
+    import asyncio, sqlite3
+    base_data = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+
+    def _query():
+        c = sqlite3.connect(f"file:{os.path.join(base_data, 'bot.db')}?mode=ro", uri=True, timeout=5)
+        c.row_factory = sqlite3.Row
+        rows = c.execute(
+            """SELECT s.session_id, s.current_persona_id,
+                      p.name AS persona_name, p.library AS persona_library,
+                      (SELECT COUNT(*) FROM conversations cv WHERE cv.session_id = s.session_id) AS conv_count,
+                      (SELECT MAX(created_at) FROM conversations cv WHERE cv.session_id = s.session_id) AS last_active
+               FROM session_state s
+               LEFT JOIN personas p ON s.current_persona_id = p.id
+               ORDER BY last_active DESC, s.session_id ASC"""
+        ).fetchall()
+        c.close()
+        return [dict(r) for r in rows]
+
+    return {"ok": True, "sessions": await asyncio.to_thread(_query)}
+
+
+@router.put("/sessions/{session_id}", dependencies=[Depends(_check_auth)])
+async def switch_session_persona(session_id: str, body: SessionSwitchIn):
+    p = await database.get_persona(body.persona_id)
+    if not p:
+        raise HTTPException(404, "目标角色不存在")
+    await database.set_current_persona(session_id, body.persona_id)
+    if body.clear_history:
+        await database.clear_history(session_id)
+    return {"ok": True, "session_id": session_id, "persona_id": body.persona_id, "persona_name": p["name"]}
+
+
+# ── 角色视觉立绘库（character_visuals）─────────────────────
+
+@router.get("/visuals", dependencies=[Depends(_check_auth)])
+async def list_visuals(q: str = "", work: str = "", only_missing_ref: int = 0, limit: int = 120, offset: int = 0):
+    import asyncio, sqlite3
+    base_data = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+    limit = max(1, min(300, limit))
+    offset = max(0, offset)
+
+    def _query():
+        c = sqlite3.connect(f"file:{os.path.join(base_data, 'bot.db')}?mode=ro", uri=True, timeout=5)
+        c.row_factory = sqlite3.Row
+        conds, vals = [], []
+        if q.strip():
+            like = f"%{q.strip()}%"
+            conds.append("(name LIKE ? OR danbooru_tag LIKE ? OR work_cn LIKE ? OR visual_desc LIKE ?)")
+            vals.extend([like, like, like, like])
+        if work.strip():
+            conds.append("work_cn = ?")
+            vals.append(work.strip())
+        if only_missing_ref:
+            conds.append("(ref_url IS NULL OR ref_url = '')")
+        where = ("WHERE " + " AND ".join(conds)) if conds else ""
+        total = c.execute(f"SELECT COUNT(*) FROM character_visuals {where}", vals).fetchone()[0]
+        rows = c.execute(
+            f"SELECT * FROM character_visuals {where} ORDER BY (ref_url != '') DESC, name ASC LIMIT ? OFFSET ?",
+            (*vals, limit, offset),
+        ).fetchall()
+        works = [r[0] for r in c.execute("SELECT DISTINCT work_cn FROM character_visuals WHERE work_cn != '' ORDER BY work_cn").fetchall()]
+        c.close()
+        return total, works, [dict(r) for r in rows]
+
+    total, works, items = await asyncio.to_thread(_query)
+    return {"ok": True, "total": total, "works": works, "items": items}
+
+
+@router.put("/visuals/{name}", dependencies=[Depends(_check_auth)])
+async def update_visual(name: str, body: VisualUpdateIn):
+    import asyncio, hashlib, sqlite3
+    from datetime import datetime
+    base_data = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+
+    def _save():
+        c = sqlite3.connect(os.path.join(base_data, "bot.db"), timeout=30)
+        c.execute("PRAGMA busy_timeout=30000")
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cur = c.execute(
+            """UPDATE character_visuals
+               SET danbooru_tag = ?, gender = ?, ref_url = ?, visual_desc = ?, updated_at = ?
+               WHERE name = ?""",
+            (body.danbooru_tag.strip(), body.gender.strip() or "unknown",
+             body.ref_url.strip(), body.visual_desc.strip(), now, name),
+        )
+        c.commit()
+        n = cur.rowcount
+        c.close()
+        # 清理该角色的本地参考图缓存，下次出图自动拉新图
+        key_hash = hashlib.sha1(name.strip().encode("utf-8")).hexdigest()[:16]
+        ref_fp = os.path.join(base_data, "char_refs", f"{key_hash}.jpg")
+        if os.path.isfile(ref_fp):
+            try:
+                os.remove(ref_fp)
+            except Exception:
+                pass
+        return n
+
+    n = await asyncio.to_thread(_save)
+    if n == 0:
+        raise HTTPException(404, f"视觉档案中未找到角色「{name}」")
+    return {"ok": True, "name": name}
+
+
+@router.post("/visuals/sync", dependencies=[Depends(_check_auth)])
+async def sync_visuals():
+    """后台异步运行 build_char_visuals.py 刷新原神/崩铁/绝区零官方立绘与标签。"""
+    import asyncio, sys
+    root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    script = os.path.join(root_dir, "tools", "build_char_visuals.py")
+    if not os.path.isfile(script):
+        raise HTTPException(404, "同步脚本不存在")
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, script,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+        cwd=root_dir,
+    )
+    out, _ = await asyncio.wait_for(proc.communicate(), timeout=90)
+    txt = (out or b"").decode("utf-8", errors="ignore")
+    if proc.returncode != 0:
+        raise HTTPException(500, f"同步失败: {txt[-300:]}")
+    return {"ok": True, "output": txt[-800:]}
+
+
+# ── 在线模型探测 & 连通性测试 ──────────────────────────────
+
+@router.get("/models/probe", dependencies=[Depends(_check_auth)])
+async def probe_station_models(target: str = "llm"):
+    """一键查询主 LLM 站或 Agent 站当前可用模型列表（自动区分图片模型与文本模型）。"""
+    import httpx
+    s = await database.get_all_settings()
+    if target == "agent":
+        base = (s.get("agent_api_base") or "").strip().rstrip("/")
+        key = (s.get("agent_api_key") or "").strip()
+    else:
+        base = (s.get("llm_api_base") or "").strip().rstrip("/")
+        key = (s.get("llm_api_key") or "").strip()
+    if not base or not key:
+        raise HTTPException(400, f"未配置 {target} 的 API 地址或密钥")
+
     try:
-        reply = await _llm.trpg_chat(prompt, body.message or "（空消息）",
-                                     temperature=body.temperature)
+        async with httpx.AsyncClient(timeout=12) as cli:
+            r = await cli.get(f"{base}/models", headers={"Authorization": f"Bearer {key}"})
+            if r.status_code != 200:
+                raise HTTPException(502, f"站点返回 HTTP {r.status_code}: {r.text[:160]}")
+            data = r.json()
+    except HTTPException:
+        raise
     except Exception as e:
-        return {
-            "ok": False,
-            "error": f"{type(e).__name__}: {e}",
-            "latency_ms": int((time.time() - start) * 1000),
-        }
-    c = await _llm.trpg_effective_config()
+        raise HTTPException(502, f"查询模型列表失败: {type(e).__name__}: {str(e)[:120]}")
+
+    raw_models = [m.get("id") for m in (data.get("data") or []) if isinstance(m, dict) and m.get("id")]
+    # 去重基础模型名（保留原完整列表同时提供清爽分组）
+    img_kws = ("image", "imagen", "banana", "flux", "draw", "seedream", "dall", "u1.6")
+    image_models = sorted([m for m in raw_models if any(k in m.lower() for k in img_kws)])
+    text_models = sorted([m for m in raw_models if m not in set(image_models) and not m.startswith(("假流式-", "抗截断-"))])
     return {
         "ok": True,
-        "reply": reply,
-        "latency_ms": int((time.time() - start) * 1000),
-        "mode": c["mode"],
-        "model": c["model"] or "",
-        "base": _mask_base_url(c["base"]),
+        "target": target,
+        "base": base,
+        "total": len(raw_models),
+        "image_models": image_models,
+        "text_models": text_models,
     }
 
 
-@router.get("/trpg/sessions", dependencies=[Depends(_check_auth)])
-async def trpg_sessions_list(status: str = "", limit: int = 50):
-    """跑团历史局列表（独立列表，含参与人数/结局/总结摘要）。"""
-    import json as _json
-    rows = await database.trpg_list_sessions(limit=min(limit, 200), status=status)
-    out = []
-    for r in rows:
+@router.post("/probe/test", dependencies=[Depends(_check_auth)])
+async def probe_endpoint_test(body: ProbeTestIn):
+    """在线测试主聊天 / 考据 Agent / 视觉 / Gemini 生图接口连通性与延迟。"""
+    import httpx
+    s = await database.get_all_settings()
+    t0 = time.monotonic()
+
+    if body.target == "gemini_draw":
+        base = (s.get("gemini_draw_base") or s.get("llm_api_base") or "").strip().rstrip("/")
+        key = (s.get("gemini_draw_key") or s.get("llm_api_key") or "").strip()
+        model = (s.get("gemini_draw_model") or "agy-gemini-3.1-flash-image").strip()
+        if not base or not key:
+            raise HTTPException(400, "未配置 Gemini API 地址或密钥")
         try:
-            players = _json.loads(r.get("players") or "[]")
-        except Exception:
-            players = []
-        summary = (r.get("summary") or "")
-        out.append({
-            "id": r["id"],
-            "session_id": r.get("session_id", ""),
-            "area": r.get("area", ""),
-            "status": r.get("status", ""),
-            "started_at": r.get("started_at", ""),
-            "ended_at": r.get("ended_at", ""),
-            "ending": r.get("ending", ""),
-            "summary_preview": summary[:120] if summary else "",
-            "summary": summary,
-            "player_count": len(players),
-            "players": players,
-        })
-    return {"ok": True, "sessions": out}
+            async with httpx.AsyncClient(timeout=35) as cli:
+                r = await cli.post(
+                    f"{base}/v1beta/models/{model}:generateContent",
+                    headers={"Authorization": f"Bearer {key}", "x-goog-api-key": key, "Content-Type": "application/json"},
+                    json={
+                        "contents": [{"role": "user", "parts": [{"text": "draw a tiny minimal blue star icon"}]}],
+                        "generationConfig": {"responseModalities": ["IMAGE"]},
+                    },
+                )
+            ms = int((time.monotonic() - t0) * 1000)
+            has_img = (r.status_code == 200 and "inlineData" in r.text)
+            return {
+                "ok": has_img,
+                "model": model,
+                "status": r.status_code,
+                "latency_ms": ms,
+                "preview": f"返回图片成功（响应 {len(r.text)//1024} KB）" if has_img else r.text[:220],
+            }
+        except Exception as e:
+            return {"ok": False, "model": model, "status": 0, "latency_ms": int((time.monotonic() - t0) * 1000), "preview": str(e)[:180]}
 
+    if body.target == "agent":
+        base = (s.get("agent_api_base") or "").strip().rstrip("/")
+        key = (s.get("agent_api_key") or "").strip()
+        model = (s.get("agent_model") or "").strip()
+    elif body.target == "vision":
+        base = (s.get("vision_api_base") or s.get("llm_api_base") or "").strip().rstrip("/")
+        key = (s.get("vision_custom_key") or s.get("llm_api_key") or "").strip()
+        model = (s.get("vision_model") or "").strip()
+    else:
+        base = (s.get("llm_api_base") or "").strip().rstrip("/")
+        key = (s.get("llm_api_key") or "").strip()
+        model = (s.get("llm_model") or "").strip()
 
-@router.get("/trpg/sessions/detail", dependencies=[Depends(_check_auth)])
-async def trpg_session_detail(session_id: str):
-    """单局详情：局记录 + 完整日志（对话流水）。"""
-    import json as _json
-    sess = await database.trpg_get_session(session_id)
-    if not sess:
-        raise HTTPException(404, f"没有找到 {session_id} 的跑团局记录")
+    if not base or not key or not model:
+        raise HTTPException(400, f"{body.target} 缺少接口地址、密钥或模型名")
+
     try:
-        players = _json.loads(sess.get("players") or "[]")
-    except Exception:
-        players = []
-    try:
-        titles = _json.loads(sess.get("titles") or "[]")
-    except Exception:
-        titles = []
-    try:
-        logs = _json.loads(sess.get("logs") or "[]")
-    except Exception:
-        logs = []
-    sess = dict(sess)
-    sess["players"] = players
-    sess["titles"] = titles
-    sess["logs"] = logs
-    return {"ok": True, "session": sess}
-
-
-@router.put("/trpg/sessions", dependencies=[Depends(_check_auth)])
-async def trpg_session_backfill(body: TrpgSessionUpdateIn):
-    """填表：补录/修正某局结局、总结、称号、玩家。"""
-    sess = await database.trpg_get_session(body.session_id)
-    if not sess:
-        raise HTTPException(404, f"没有找到 {body.session_id} 的跑团局记录")
-    fields = {}
-    if body.ending is not None:
-        fields["ending"] = body.ending
-    if body.summary is not None:
-        fields["summary"] = body.summary
-    if body.titles is not None:
-        fields["titles"] = body.titles
-    if body.players is not None:
-        fields["players"] = body.players
-    updated = await database.trpg_session_update(body.session_id, **fields)
-    return {"ok": True, "session": updated}
+        async with httpx.AsyncClient(timeout=30) as cli:
+            r = await cli.post(
+                f"{base}/chat/completions",
+                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                json={"model": model, "messages": [{"role": "user", "content": body.message or "回OK"}], "max_tokens": 32},
+            )
+        ms = int((time.monotonic() - t0) * 1000)
+        if r.status_code == 200:
+            txt = (((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+            return {"ok": True, "model": model, "status": 200, "latency_ms": ms, "preview": txt[:200] or "(空内容)"}
+        return {"ok": False, "model": model, "status": r.status_code, "latency_ms": ms, "preview": r.text[:220]}
+    except Exception as e:
+        return {"ok": False, "model": model, "status": 0, "latency_ms": int((time.monotonic() - t0) * 1000), "preview": str(e)[:180]}

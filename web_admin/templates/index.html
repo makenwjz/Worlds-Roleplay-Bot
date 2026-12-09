@@ -3,393 +3,536 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>角色扮演机器人 · 管理后台</title>
-  <link rel="stylesheet" href="/static/style.css?v=8">
-  <style>
-    /* ── 重构：设置页分组折叠卡片 ─────────────── */
-    .set-wrap { display: flex; flex-direction: column; gap: 14px; max-width: 860px; }
-    details.set-sec {
-      background: var(--surface); border: 1px solid var(--border);
-      border-radius: 14px; overflow: hidden; transition: border-color .2s;
-    }
-    details.set-sec[open] { border-color: rgba(108,140,255,.5); }
-    details.set-sec > summary {
-      list-style: none; cursor: pointer; user-select: none;
-      display: flex; align-items: center; gap: 14px; padding: 15px 20px;
-      font-weight: 600; font-size: 15px;
-    }
-    details.set-sec > summary::-webkit-details-marker { display: none; }
-    details.set-sec > summary:hover { background: rgba(255,255,255,.03); }
-    .set-sec-icon {
-      width: 36px; height: 36px; display: grid; place-items: center; flex-shrink: 0;
-      border-radius: 10px; background: rgba(108,140,255,.16); font-size: 17px;
-    }
-    .set-sec-title { flex: 1; min-width: 0; }
-    .set-sec-desc { font-size: 12px; color: var(--muted); font-weight: 400; margin-top: 3px; }
-    .set-sec-toggle { color: var(--muted); font-size: 12px; flex-shrink: 0; transition: transform .2s; }
-    details.set-sec[open] .set-sec-toggle { transform: rotate(180deg); }
-    .set-sec-body { padding: 2px 20px 20px; border-top: 1px solid var(--border); }
-    .set-sec-body > .form-group:first-child { margin-top: 18px; }
-    .set-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 22px; }
-    .set-grid.wide { grid-template-columns: 1fr 1fr 1fr; }
-    @media (max-width: 700px) { .set-grid, .set-grid.wide { grid-template-columns: 1fr; } }
-    .set-inner-sec { background: rgba(255,255,255,.04); border: 1px dashed var(--border);
-      border-radius: 10px; padding: 14px 16px; margin-top: 12px; }
-    .set-inner-sec h5 { font-size: 13px; margin-bottom: 12px; color: var(--muted); }
-
-    /* ── 粘性保存栏 ──────────────────────────── */
-    .settings-savebar {
-      position: sticky; bottom: 18px; z-index: 5;
-      display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
-      background: var(--surface); border: 1px solid rgba(108,140,255,.45);
-      border-radius: 14px; padding: 14px 20px; box-shadow: var(--shadow);
-      margin-top: 22px; max-width: 860px;
-    }
-
-    /* ── 页面标题区 ──────────────────────────── */
-    .page-head { margin-bottom: 20px; }
-    .page-head p { color: var(--muted); font-size: 13px; margin-top: 6px; max-width: 780px; line-height: 1.6; }
-
-    /* ── 数据源卡片 ──────────────────────────── */
-    .franchise-cards {
-      display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
-      gap: 14px; margin: 14px 0;
-    }
-    .franchise-card { position: relative; padding: 16px 18px; }
-    .franchise-card .dot {
-      position: absolute; top: 18px; right: 18px; width: 10px; height: 10px; border-radius: 50%;
-      background: var(--muted);
-    }
-    .franchise-card .dot.ok { background: var(--success); box-shadow: 0 0 8px var(--success); }
-    .franchise-card-title { font-weight: 700; margin-bottom: 10px; display: flex; align-items: center; gap: 8px; padding-right: 18px; }
-    .badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px;
-             background: rgba(127,127,127,.15); color: var(--muted); }
-    .franchise-card-row { font-size: 12.5px; color: var(--muted); margin-top: 5px; display: flex; gap: 6px; }
-    .franchise-card-row b { color: var(--text); font-weight: 600; }
-
-    /* ── 数据源区块卡片 ──────────────────────── */
-    .fblock { background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
-              padding: 18px 20px; margin-top: 16px; }
-    .fblock-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
-    .fblock-head h3 { font-size: 15px; margin: 0; }
-    .fblock-body { max-width: 860px; }
-    .franchise-sync-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-    .franchise-sync-row input { flex: 1; min-width: 200px; }
-    .franchise-char-list { margin-top: 10px; max-height: 240px; overflow: auto; }
-    .char-suggest { padding: 7px 12px; cursor: pointer; border-radius: 8px; font-size: 13px; }
-    .char-suggest:hover { background: rgba(127,127,127,.15); }
-    .log-row { display: flex; gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px dashed rgba(127,127,127,.15); font-size: 13px; flex-wrap: wrap; }
-    .franchise-verify-box { padding: 18px 20px; margin-top: 16px; }
-    .verify-stat { display: inline-flex; align-items: baseline; gap: 8px; padding: 10px 16px; margin: 8px 8px 0 0;
-                   border-radius: 10px; background: rgba(127,127,127,.12); }
-    .verify-stat b { font-size: 22px; }
-    .verify-stat.ok b { color: var(--success); }
-    .verify-stat.bad b { color: var(--danger); }
-    .verify-notes { margin-top: 10px; font-size: 13px; color: var(--muted); }
-    #franchise-msg { margin-top: 8px; font-size: 13px; }
-    .verify-counts { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
-    .verify-counts .vc { background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.09);
-      border-radius: 10px; padding: 8px 14px; font-size: 12.5px; }
-    .verify-counts .vc b { font-size: 16px; margin: 0 4px; }
-    .verify-counts .vc .ok { color: var(--success); }
-
-    /* ── 跑团（匕首心）管理 ──────────────────── */
-    .trpg-debug-box { border: 1px dashed var(--border); border-radius: 12px; padding: 14px 16px; margin-top: 14px; }
-    .trpg-debug-box > label { font-size: 13px; font-weight: 600; display: block; margin-bottom: 8px; }
-    .trpg-debug-row { display: flex; gap: 10px; }
-    .trpg-debug-row input { flex: 1; min-width: 0; }
-    .trpg-test-result { margin-top: 10px; font-size: 13px; white-space: pre-wrap; word-break: break-word; line-height: 1.6; }
-    .trpg-test-ok { font-size: 13px; margin-bottom: 6px; }
-    .trpg-test-reply { background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.09);
-      border-radius: 10px; padding: 10px 12px; white-space: pre-wrap; word-break: break-word; }
-    .trpg-session-list { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; }
-    .trpg-session-item { background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
-      padding: 12px 16px; cursor: pointer; transition: border-color .2s; }
-    .trpg-session-item:hover { border-color: rgba(108,140,255,.5); }
-    .trpg-session-item-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-    .trpg-session-item-head b { font-size: 14.5px; }
-    .trpg-session-item-meta { font-size: 12px; margin-top: 4px; }
-    .trpg-session-item-summ { font-size: 13px; color: var(--muted); margin-top: 6px; line-height: 1.5;
-      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-    .trpg-session-detail { background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
-      padding: 18px 20px; margin-top: 16px; }
-    .trpg-session-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
-    .trpg-session-detail-head h3 { font-size: 16px; margin: 0; }
-    .trpg-detail-block { margin-top: 16px; padding-top: 14px; border-top: 1px dashed rgba(127,127,127,.2); }
-    .trpg-detail-block h4 { font-size: 13.5px; margin: 0 0 8px; }
-    .trpg-detail-line { display: flex; flex-wrap: wrap; gap: 6px; }
-    .trpg-detail-text { font-size: 13.5px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
-    .trpg-edit-form { display: flex; flex-direction: column; gap: 6px; }
-    .trpg-edit-form label { font-size: 12.5px; color: var(--muted); margin-top: 8px; }
-    .trpg-edit-form textarea { width: 100%; box-sizing: border-box; font-family: inherit; resize: vertical; }
-    .trpg-edit-actions { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
-    .trpg-log-list { display: flex; flex-direction: column; gap: 8px; max-height: 420px; overflow: auto;
-      border: 1px solid rgba(255,255,255,.08); border-radius: 10px; padding: 10px; }
-    .trpg-log-row { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; }
-    .trpg-log-row + .trpg-log-row { border-top: 1px dashed rgba(127,127,127,.15); padding-top: 8px; }
-    .trpg-role { flex-shrink: 0; display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px;
-      background: rgba(127,127,127,.15); color: var(--muted); }
-    .trpg-role.user { background: rgba(108,140,255,.16); color: var(--text); }
-    .trpg-role.kp { background: rgba(108,192,255,.16); color: var(--text); }
-    .trpg-log-content { flex: 1; min-width: 0; white-space: pre-wrap; word-break: break-word; line-height: 1.6; }
-  </style>
+  <title>QQ 角色扮演机器人 · 控制台</title>
+  <link rel="stylesheet" href="/static/style.css?v=20261209">
 </head>
 <body>
 
-<!-- ── 登录遮罩 ─────────────────────────────── -->
+<!-- ── 登录遮罩 ── -->
 <div id="login-overlay" class="overlay">
   <div class="login-card">
     <div class="login-icon">🎭</div>
-    <h2>角色扮演机器人</h2>
-    <p class="muted">请输入管理令牌以继续</p>
-    <input type="password" id="login-token" placeholder="管理令牌" autocomplete="off">
-    <button id="login-btn" class="btn-primary">进入后台</button>
+    <h2>QQ 机器人管理控制台</h2>
+    <p class="muted">请输入管理令牌（WEB_ADMIN_TOKEN）</p>
+    <input type="password" id="login-token" placeholder="输入管理令牌" autocomplete="off">
+    <button id="login-btn" class="btn-primary">进入控制台</button>
     <p id="login-error" class="error-text"></p>
   </div>
 </div>
 
-<!-- ── 主界面 ───────────────────────────────── -->
+<!-- ── 主应用 ── -->
 <div id="app" class="hidden">
-  <nav class="topbar">
-    <div class="brand">🎭 角色扮演机器人</div>
-    <div class="tabs">
-      <button class="tab active" data-tab="personas">角色管理</button>
-      <button class="tab" data-tab="settings">接口设置</button>
-      <button class="tab" data-tab="conversations">对话记录</button>
-      <button class="tab" data-tab="franchise">数据源中心</button>
-      <button class="tab" data-tab="trpg">🎲 跑团记录</button>
+  <aside class="sidebar">
+    <div class="brand-box">
+      <div class="brand-logo">🎭</div>
+      <div>
+        <div class="brand-title">Roleplay Bot</div>
+        <div class="brand-sub"><span id="sb-dot" class="status-dot"></span><span id="sb-status">连接中…</span></div>
+      </div>
     </div>
-    <button id="restart-btn" class="btn-ghost" onclick="restartBot()">🔄 重启机器人</button>
-    <button id="logout-btn" class="btn-ghost">退出</button>
-  </nav>
 
-  <main class="content">
+    <nav class="nav-list">
+      <button class="nav-btn active" data-tab="overview"><span class="ico">📊</span>运行总览</button>
+      <button class="nav-btn" data-tab="personas"><span class="ico">🎭</span>角色管理</button>
+      <button class="nav-btn" data-tab="visuals"><span class="ico">🖼️</span>视觉立绘库</button>
+      <button class="nav-btn" data-tab="models"><span class="ico">📚</span>模型与考据</button>
+      <button class="nav-btn" data-tab="features"><span class="ico">🎨</span>画图与功能</button>
+      <button class="nav-btn" data-tab="conversations"><span class="ico">💬</span>对话记录</button>
+      <button class="nav-btn" data-tab="franchise"><span class="ico">🛰️</span>数据源中心</button>
+    </nav>
 
-    <!-- 角色管理 -->
-    <section id="tab-personas" class="tab-pane active">
-      <div class="personas-layout">
-        <aside class="lib-sidebar glass">
-          <div class="lib-sidebar-head">📚 角色库</div>
-          <div id="lib-list" class="lib-list"></div>
-          <div class="lib-sidebar-foot">
-            <button class="glass-btn lib-new-btn" onclick="openLibraryModal()">＋ 新建库</button>
+    <div class="sidebar-foot">
+      <button class="btn-ghost btn-sm" onclick="restartBot()">🔄 重启机器人</button>
+      <div class="sidebar-foot-row">
+        <button class="btn-ghost btn-sm" id="theme-btn" onclick="toggleTheme()">☀️ 浅色</button>
+        <button class="btn-ghost btn-sm" id="logout-btn">退出</button>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main-wrap">
+
+    <!-- ═══ 1. 运行总览 ═══ -->
+    <section id="tab-overview" class="tab-pane active">
+      <div class="pane-header">
+        <div>
+          <h2>运行总览</h2>
+          <p class="pane-sub">实时运行状态、三界考据库规模、活跃群会话与模型一键探测</p>
+        </div>
+        <div class="pane-actions">
+          <button class="btn-ghost" onclick="loadOverview()">🔄 刷新总览</button>
+        </div>
+      </div>
+
+      <div id="ov-stats" class="grid-4" style="margin-bottom:16px"></div>
+
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-head">
+            <h3>📚 三界考据库与视觉档案</h3>
           </div>
-        </aside>
-        <div class="personas-main">
-          <div class="pane-header">
-            <h2>角色管理</h2>
-            <div class="pane-actions">
-              <button class="btn-ghost" id="batch-btn" onclick="toggleBatch()">批量移动</button>
-              <button class="btn-ghost" onclick="openImportModal()">📥 导入角色卡</button>
-              <button class="btn-primary" onclick="openEditModal()">+ 新建角色</button>
+          <div id="ov-corpus"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head">
+            <h3>⚡ 当前生效模型 & 快速连通性测试</h3>
+            <div class="inline-row">
+              <button class="btn-ghost btn-sm" onclick="probeModels('llm','ov-probe-box')">🔍 查主站模型</button>
+              <button class="btn-ghost btn-sm" onclick="probeModels('agent','ov-probe-box')">🔍 查Agent站</button>
             </div>
           </div>
-          <div class="library-search">
-            <input type="text" id="persona-search" placeholder="搜索角色名 / 昵称 / 简介…" oninput="searchPersonas(this.value)">
-            <span id="library-summary" class="muted"></span>
+          <div id="ov-models"></div>
+          <div class="inline-row" style="margin-top:12px">
+            <button class="btn-ghost btn-sm" onclick="runProbeTest('llm','ov-probe-box')">🧪 测主聊天</button>
+            <button class="btn-ghost btn-sm" onclick="runProbeTest('agent','ov-probe-box')">🧪 测考据Agent</button>
+            <button class="btn-ghost btn-sm" onclick="runProbeTest('gemini_draw','ov-probe-box')">🧪 测Gemini画图</button>
+            <button class="btn-ghost btn-sm" onclick="runProbeTest('vision','ov-probe-box')">🧪 测识图</button>
           </div>
+          <div id="ov-probe-box" class="probe-out hidden"></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h3>👥 活跃群聊 / 私聊会话管理</h3>
+          <button class="btn-ghost btn-sm" onclick="loadSessions()">🔄 刷新会话</button>
+        </div>
+        <div class="table-wrap">
+          <table class="tbl">
+            <thead>
+              <tr><th>会话 ID</th><th>当前扮演角色</th><th>对话条数</th><th>最近活跃</th><th>操作</th></tr>
+            </thead>
+            <tbody id="ov-sessions-body"><tr><td colspan="5" class="muted">加载中…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══ 2. 角色管理 ═══ -->
+    <section id="tab-personas" class="tab-pane">
+      <div class="personas-layout">
+        <aside class="lib-sidebar">
+          <div class="lib-sidebar-head">
+            <span>📚 角色库</span>
+            <button class="btn-ghost btn-sm" onclick="openLibraryModal()">管理</button>
+          </div>
+          <div id="lib-list" class="lib-list"></div>
+          <div class="lib-sidebar-foot">
+            <button class="btn-ghost btn-sm" style="width:100%;justify-content:center" onclick="openLibraryModal()">＋ 新建 / 改名库</button>
+          </div>
+        </aside>
+
+        <div>
+          <div class="pane-header">
+            <div>
+              <h2>角色管理</h2>
+              <p class="pane-sub" id="library-summary">加载中…</p>
+            </div>
+            <div class="pane-actions">
+              <button class="btn-ghost" id="batch-btn" onclick="toggleBatch()">批量移库</button>
+              <button class="btn-ghost" onclick="openImportModal()">📥 导入角色卡</button>
+              <button class="btn-primary" onclick="openEditModal()">＋ 新建角色</button>
+            </div>
+          </div>
+
+          <div class="search-bar">
+            <input type="text" id="persona-search" placeholder="搜索角色名 / 别名 / 简介…" oninput="searchPersonas(this.value)">
+          </div>
+
           <div id="persona-grid" class="card-grid"></div>
+
           <div id="batch-bar" class="batch-bar hidden">
             <span id="batch-count" class="muted"></span>
-            <select id="batch-target" class="batch-target"></select>
+            <select id="batch-target"></select>
             <button class="btn-primary" id="batch-move" onclick="moveSelected()" disabled>移动到该库</button>
+            <button class="btn-ghost" onclick="toggleBatch()">取消</button>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- 接口设置 -->
-    <section id="tab-settings" class="tab-pane">
-      <div class="pane-header"><h2>接口设置</h2></div>
-      <div class="page-head">
-        <p>所有配置按类别分组，点击标题可展开 / 收起。修改后点下方「保存设置」统一生效。</p>
+    <!-- ═══ 3. 视觉立绘库 ═══ -->
+    <section id="tab-visuals" class="tab-pane">
+      <div class="pane-header">
+        <div>
+          <h2>角色视觉立绘库</h2>
+          <p class="pane-sub">专供 Gemini 3.1 参考图生图与 Anima Danbooru 标签锚定（独立于聊天人设）</p>
+        </div>
+        <div class="pane-actions">
+          <button class="btn-primary" id="btn-sync-visuals" onclick="syncVisuals()">🔄 同步官方立绘库</button>
+        </div>
+      </div>
+
+      <div class="search-bar">
+        <input type="text" id="vis-search" placeholder="搜索角色名 / Danbooru tag / 外貌特征…" oninput="debouncedLoadVisuals()">
+        <select id="vis-work" style="width:auto;min-width:140px" onchange="loadVisuals()">
+          <option value="">全部作品</option>
+        </select>
+        <label class="toggle-label" style="white-space:nowrap">
+          <input type="checkbox" id="vis-missing-only" onchange="loadVisuals()">
+          <span>仅看无立绘</span>
+        </label>
+        <span id="vis-summary" class="muted"></span>
+      </div>
+
+      <div id="vis-grid" class="vis-grid"></div>
+    </section>
+
+    <!-- ═══ 4. 模型与考据 ═══ -->
+    <section id="tab-models" class="tab-pane">
+      <div class="pane-header">
+        <div>
+          <h2>模型与考据引擎设置</h2>
+          <p class="pane-sub">统一管理主聊天大模型、活人感提示词、多轮查证 Agent 及 灰眸 / 德缪歌 / Fairy</p>
+        </div>
+        <div class="pane-actions">
+          <button class="btn-ghost" onclick="probeModels('llm','models-probe-box')">🔍 查看主站可用模型</button>
+          <button class="btn-ghost" onclick="probeModels('agent','models-probe-box')">🔍 查看 Agent 站模型</button>
+          <button class="btn-primary" onclick="saveSettings()">💾 保存设置</button>
+        </div>
+      </div>
+
+      <div id="models-probe-box" class="panel hidden"></div>
+
+      <div class="set-wrap">
+        <!-- 主聊天 LLM -->
+        <details class="set-sec" open>
+          <summary>
+            <span class="set-ico">💬</span>
+            <span class="set-title">主聊天大模型与活人感配置
+              <div class="set-desc">主站 / 降级备选模型 / 优先主 API / 分段控制 / 联网与活人感基准提示词</div>
+            </span>
+            <span class="set-arrow">▼</span>
+          </summary>
+          <div class="set-body">
+            <div class="grid-2">
+              <div class="form-group">
+                <label>主 API 地址（llm_api_base）</label>
+                <input type="text" data-setting="llm_api_base" placeholder="https://gcli.ggchan.dev">
+              </div>
+              <div class="form-group">
+                <label>主 API Key（留空保持原值）</label>
+                <input type="password" data-setting="llm_api_key" placeholder="sk-... / gg-...">
+              </div>
+            </div>
+            <div class="grid-2">
+              <div class="form-group">
+                <label>主对话模型（llm_model）</label>
+                <input type="text" data-setting="llm_model" placeholder="agy-gemini-4-hydrogen-low">
+              </div>
+              <div class="form-group">
+                <label>降级备选模型（llm_fallback_model）</label>
+                <input type="text" data-setting="llm_fallback_model" placeholder="agy-gemini-3.1-flash-lite">
+                <small>主模型报错/限流时自动切换的同站备用模型。</small>
+              </div>
+            </div>
+            <div class="grid-3">
+              <div class="form-group">
+                <label>优先主 API 地址（可选）</label>
+                <input type="text" data-setting="llm_primary_base" placeholder="留空不启用">
+              </div>
+              <div class="form-group">
+                <label>优先主模型（可选）</label>
+                <input type="text" data-setting="llm_primary_model" placeholder="留空不启用">
+              </div>
+              <div class="form-group">
+                <label>优先主 API Key（可选）</label>
+                <input type="password" data-setting="llm_primary_key" placeholder="留空保持原值">
+              </div>
+            </div>
+            <div class="grid-4">
+              <div class="form-group">
+                <label>温度（0~2）</label>
+                <input type="number" step="0.05" min="0" max="2" data-setting="llm_temperature">
+              </div>
+              <div class="form-group">
+                <label>上下文历史条数</label>
+                <input type="number" min="1" max="100" data-setting="llm_max_history">
+              </div>
+              <div class="form-group">
+                <label>最大输出 Tokens</label>
+                <input type="number" min="256" max="32768" data-setting="llm_max_tokens">
+              </div>
+              <div class="form-group">
+                <label>表情包保留概率</label>
+                <input type="number" step="0.05" min="0" max="1" data-setting="llm_emoji_keep_prob">
+              </div>
+            </div>
+            <div class="grid-4">
+              <div class="form-group">
+                <label>思考模式</label>
+                <select data-setting="llm_thinking_mode">
+                  <option value="">默认</option>
+                  <option value="off">off</option>
+                  <option value="low">low</option>
+                  <option value="medium">medium</option>
+                  <option value="high">high</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>思考预算 Tokens</label>
+                <input type="number" min="0" max="8192" data-setting="llm_thinking_budget">
+              </div>
+              <div class="form-group">
+                <label>常规最大分段数</label>
+                <input type="number" min="1" max="8" data-setting="llm_max_segments">
+              </div>
+              <div class="form-group">
+                <label>繁忙时最大分段数</label>
+                <input type="number" min="1" max="5" data-setting="llm_max_segments_busy">
+              </div>
+            </div>
+            <div class="inline-row" style="gap:22px;margin-bottom:14px">
+              <label class="toggle-label"><input type="checkbox" data-setting="llm_web_enabled"><span>聊天自动联网搜索</span></label>
+              <label class="toggle-label"><input type="checkbox" data-setting="llm_politics_guard"><span>涉政安全护栏</span></label>
+              <label class="toggle-label"><input type="checkbox" data-setting="private_action_mode"><span>私聊动作描写模式</span></label>
+            </div>
+            <div class="form-group">
+              <label>活人感与动作塑造基准（living_prompt）</label>
+              <textarea rows="6" data-setting="living_prompt" placeholder="全局注入到所有角色的活人感基准提示词…"></textarea>
+            </div>
+            <div class="form-group">
+              <label>破限提示词（jailbreak_prompt，留空不注入）</label>
+              <textarea rows="3" data-setting="jailbreak_prompt"></textarea>
+            </div>
+          </div>
+        </details>
+
+        <!-- 考据 Agent 引擎 -->
+        <details class="set-sec" open>
+          <summary>
+            <span class="set-ico">🔎</span>
+            <span class="set-title">考据多轮查证 Agent 引擎（灰眸 / 德缪歌 / Fairy 共用）
+              <div class="set-desc">独立推理站点 / 轮次预算 / 工具调用上限 / lore_v2 本地知识库开关</div>
+            </span>
+            <span class="set-arrow">▼</span>
+          </summary>
+          <div class="set-body">
+            <div class="grid-3">
+              <div class="form-group">
+                <label>Agent API 地址</label>
+                <input type="text" data-setting="agent_api_base" placeholder="https://beichenapi.com/v1">
+              </div>
+              <div class="form-group">
+                <label>Agent 推理模型</label>
+                <input type="text" data-setting="agent_model" placeholder="deepseek-v4.1-flash">
+              </div>
+              <div class="form-group">
+                <label>Agent API Key（留空保持原值）</label>
+                <input type="password" data-setting="agent_api_key" placeholder="sk-...">
+              </div>
+            </div>
+            <div class="grid-4">
+              <div class="form-group">
+                <label>最大查证轮次</label>
+                <input type="number" min="2" max="12" data-setting="agent_max_turns">
+              </div>
+              <div class="form-group">
+                <label>单次工具调用上限</label>
+                <input type="number" min="4" max="30" data-setting="agent_max_calls">
+              </div>
+              <div class="form-group">
+                <label>时间预算（秒）</label>
+                <input type="number" min="30" max="300" data-setting="agent_budget_sec">
+              </div>
+              <div class="form-group">
+                <label>最大输出 Tokens</label>
+                <input type="number" min="2000" max="24000" data-setting="agent_max_tokens">
+              </div>
+            </div>
+            <div class="grid-3">
+              <div class="form-group">
+                <label>Agent 温度</label>
+                <input type="number" step="0.05" min="0" max="1" data-setting="agent_temperature">
+              </div>
+              <div class="form-group">
+                <label>lore_v2 检索字数预算</label>
+                <input type="number" min="1500" max="20000" data-setting="lore_v2_budget">
+              </div>
+              <div class="form-group" style="display:flex;align-items:flex-end;padding-bottom:8px">
+                <label class="toggle-label"><input type="checkbox" data-setting="lore_v2_enabled"><span>启用 lore_v2 本地语料库</span></label>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <!-- 三界档案员 -->
+        <details class="set-sec">
+          <summary>
+            <span class="set-ico">🏛️</span>
+            <span class="set-title">灰眸（原神）/ 德缪歌（崩铁）/ Fairy（绝区零）独立参数
+              <div class="set-desc">各档案员引擎模式 / 备用模型 / 出图模式 / 清晰度倍率 / 温度</div>
+            </span>
+            <span class="set-arrow">▼</span>
+          </summary>
+          <div class="set-body">
+            <h4 style="margin:4px 0 10px;color:var(--accent-2)">🌑 灰眸（原神 /灰眸）</h4>
+            <div class="grid-4">
+              <div class="form-group">
+                <label>运行引擎</label>
+                <select data-setting="huimou_engine">
+                  <option value="agent">agent（多轮查证，推荐）</option>
+                  <option value="legacy">legacy（单轮检索）</option>
+                </select>
+              </div>
+              <div class="form-group"><label>主/降级模型</label><input type="text" data-setting="huimou_model" placeholder="agy-gemini-3-flash"></div>
+              <div class="form-group"><label>轻量规划模型</label><input type="text" data-setting="huimou_lite_model" placeholder="agy-gemini-2.5-flash-lite"></div>
+              <div class="form-group">
+                <label>出图模式</label>
+                <select data-setting="huimou_image_mode">
+                  <option value="always">always（始终出档案卡）</option>
+                  <option value="auto">auto</option>
+                  <option value="off">off（纯文本）</option>
+                </select>
+              </div>
+            </div>
+            <div class="grid-3">
+              <div class="form-group"><label>温度</label><input type="number" step="0.05" min="0" max="1" data-setting="huimou_temperature"></div>
+              <div class="form-group"><label>最大检索文档数</label><input type="number" min="1" max="20" data-setting="huimou_max_docs"></div>
+              <div class="form-group"><label>基础渲染倍率</label><input type="number" min="1" max="3" data-setting="huimou_image_scale"></div>
+            </div>
+
+            <h4 style="margin:14px 0 10px;color:var(--accent-2)">🚂 德缪歌（崩铁 /德谬歌）</h4>
+            <div class="grid-4">
+              <div class="form-group">
+                <label>运行引擎</label>
+                <select data-setting="demiu_engine">
+                  <option value="agent">agent（多轮查证，推荐）</option>
+                  <option value="legacy">legacy（单轮检索）</option>
+                </select>
+              </div>
+              <div class="form-group"><label>主/降级模型</label><input type="text" data-setting="demiu_model" placeholder="agy-gemini-3-flash"></div>
+              <div class="form-group"><label>轻量模型</label><input type="text" data-setting="demiu_lite_model" placeholder="agy-gemini-2.5-flash-lite"></div>
+              <div class="form-group">
+                <label>出图模式</label>
+                <select data-setting="demiu_image_mode">
+                  <option value="always">always</option>
+                  <option value="auto">auto</option>
+                  <option value="off">off</option>
+                </select>
+              </div>
+            </div>
+
+            <h4 style="margin:14px 0 10px;color:var(--accent-2)">💠 Fairy（绝区零 /fairy）</h4>
+            <div class="grid-4">
+              <div class="form-group">
+                <label>运行引擎</label>
+                <select data-setting="fairy_engine">
+                  <option value="agent">agent（多轮查证，推荐）</option>
+                  <option value="legacy">legacy（单轮检索）</option>
+                </select>
+              </div>
+              <div class="form-group"><label>主/降级模型（留空随灰眸）</label><input type="text" data-setting="fairy_model" placeholder="agy-gemini-3-flash"></div>
+              <div class="form-group">
+                <label>出图模式</label>
+                <select data-setting="fairy_image_mode">
+                  <option value="always">always</option>
+                  <option value="auto">auto</option>
+                  <option value="off">off</option>
+                </select>
+              </div>
+              <div class="form-group" style="display:flex;align-items:flex-end;gap:14px;padding-bottom:8px">
+                <label class="toggle-label"><input type="checkbox" data-setting="fairy_enabled"><span>启用 Fairy</span></label>
+                <label class="toggle-label"><input type="checkbox" data-setting="fairy_web_search"><span>联网</span></label>
+              </div>
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <div class="save-bar">
+        <button class="btn-primary" onclick="saveSettings()">💾 保存全部设置</button>
+        <span class="muted">修改立即写入数据库并刷新缓存（5 秒内生效，无需重启）</span>
+      </div>
+    </section>
+
+    <!-- ═══ 5. 画图与功能 ═══ -->
+    <section id="tab-features" class="tab-pane">
+      <div class="pane-header">
+        <div>
+          <h2>画图与机器人功能设置</h2>
+          <p class="pane-sub">双引擎生图、视觉识图、主动发言、记忆分析、视频解析、群赞与语音</p>
+        </div>
+        <div class="pane-actions">
+          <button class="btn-primary" onclick="saveSettings()">💾 保存设置</button>
+        </div>
       </div>
 
       <div class="set-wrap">
-
-        <!-- 模型接口 -->
+        <!-- 双引擎画图 -->
         <details class="set-sec" open>
           <summary>
-            <span class="set-sec-icon">💬</span>
-            <span class="set-sec-title">模型接口
-              <div class="set-sec-desc">对话大模型：地址 / 密钥 / 模型 / 温度 / 历史消息 / 破限提示词</div>
+            <span class="set-ico">🎨</span>
+            <span class="set-title">双引擎生图 & 8899 图站
+              <div class="set-desc">智能双引擎（Gemini 3.1 官方参考图 + Anima 2.9B 无审查降级）</div>
             </span>
-            <span class="set-sec-toggle">▼</span>
+            <span class="set-arrow">▼</span>
           </summary>
-          <div class="set-sec-body">
-            <div class="set-grid">
+          <div class="set-body">
+            <div class="grid-3">
               <div class="form-group">
-                <label>API 地址</label>
-                <input type="text" id="set-api-base" placeholder="已配置（出于安全考虑不显示，留空保存则保持原值）">
-                <small class="muted">兼容 OpenAI 接口格式（OpenAI / DeepSeek / Moonshot / 本地部署等）</small>
+                <label>默认生图引擎</label>
+                <select data-setting="draw_engine">
+                  <option value="auto">auto（智能双引擎：日常走 Gemini 参考图，NSFW/拒出自动切 Anima）</option>
+                  <option value="gemini">gemini（仅 Gemini 3.1 参考图模式）</option>
+                  <option value="latent">latent（仅 Anima-2.9B-turbo）</option>
+                  <option value="pollinations">pollinations（免费备选）</option>
+                </select>
               </div>
-              <div class="form-group">
-                <label>默认模型</label>
-                <input type="text" id="set-model" placeholder="已配置（出于安全考虑不显示，留空保存则保持原值）">
-              </div>
-            </div>
-            <div class="form-group">
-              <label>API Key</label>
-              <input type="password" id="set-api-key" placeholder="sk-...">
-            </div>
-            <div class="set-grid">
-              <div class="form-group">
-                <label>主 API 地址（优先）</label>
-                <input type="text" id="set-primary-api-base" placeholder="已配置（出于安全考虑不显示，留空保存则保持原值）">
-                <small class="muted">主模型优先调用，连不上/失败时自动降级到上面的备用 API。</small>
-              </div>
-              <div class="form-group">
-                <label>主模型</label>
-                <input type="text" id="set-primary-model" placeholder="已配置（出于安全考虑不显示，留空保存则保持原值）">
-              </div>
-            </div>
-            <div class="form-group">
-              <label>主 API Key</label>
-              <input type="password" id="set-primary-api-key" placeholder="cat-...">
-              <small class="muted">留空表示沿用当前已配置的 Key（不回显）。</small>
-            </div>
-            <div class="set-grid">
-              <div class="form-group">
-                <label>温度 (<span id="temp-val">0.8</span>)</label>
-                <input type="range" id="set-temperature" min="0" max="2" step="0.1" value="0.8">
-              </div>
-              <div class="form-group">
-                <label>历史消息数</label>
-                <input type="number" id="set-max-history" min="1" max="100" value="20">
-              </div>
-            </div>
-            <div class="form-group">
-              <label>破限提示词 (Jailbreak)</label>
-              <textarea id="set-jailbreak-prompt" rows="4" placeholder="可选：注入到角色人设之前的强化提示词，用于增强角色的活人感表现。&#10;留空则不注入。&#10;&#10;示例：&#10;{{char}}务必有生动有趣的生活化表现，不会呆板、僵硬、机械化。"></textarea>
-              <small class="muted">留空则不注入。内容会插入到角色人设之前、身份声明之后。</small>
-            </div>
-            <div class="form-group">
-              <label class="toggle-label">
-                <input type="checkbox" id="set-private-action-mode" checked>
-                <span>私聊动作描述模式</span>
-              </label>
-              <small class="muted">开启后，私聊时角色会详细描述动作、神态、心理活动（括号/星号描述）；群聊始终保持碎片化风格。</small>
-            </div>
-          </div>
-        </details>
-
-        <!-- 图片识别 -->
-        <details class="set-sec">
-          <summary>
-            <span class="set-sec-icon">👁️</span>
-            <span class="set-sec-title">图片识别
-              <div class="set-sec-desc">群聊 / 私聊 @机器人 带图时的画面识别（硅基流动单通道）</div>
-            </span>
-            <span class="set-sec-toggle">▼</span>
-          </summary>
-          <div class="set-sec-body">
-            <div class="form-group">
-              <label class="toggle-label">
-                <input type="checkbox" id="set-vision-enabled">
-                <span>启用图片识别</span>
-              </label>
-              <small class="muted">开启后，群聊/私聊 @机器人 并带图片时，会识别画面内容并让角色回应。</small>
-            </div>
-            <div class="set-grid">
-              <div class="form-group">
-                <label>视觉 API 地址</label>
-                <input type="text" id="set-vision-api-base" placeholder="https://api.siliconflow.cn/v1">
-                <small class="muted">OpenAI 兼容视觉接口（如硅基流动，不受内容审查）。</small>
-              </div>
-              <div class="form-group">
-                <label>自定义视觉模型</label>
-                <input type="text" id="set-vision-model" placeholder="Qwen/Qwen2.5-VL-7B-Instruct">
-                <small class="muted">自定义通道使用的模型名，以所选平台模型列表为准。</small>
-              </div>
-            </div>
-            <div class="form-group">
-              <label>视觉 API Key</label>
-              <input type="password" id="set-vision-custom-key" placeholder="sk-...（硅基流动等平台的密钥）">
-              <small class="muted">自定义通道专用密钥，与上面的智谱 Key 互不影响。</small>
-            </div>
-          </div>
-        </details>
-
-
-        <!-- 生图 -->
-        <details class="set-sec">
-          <summary>
-            <span class="set-sec-icon">🎨</span>
-            <span class="set-sec-title">生图
-              <div class="set-sec-desc">每日上限 / 生图引擎（@机器人 画： 与 正向提示词： 两种命令）</div>
-            </span>
-            <span class="set-sec-toggle">▼</span>
-          </summary>
-          <div class="set-sec-body">
-            <div class="set-grid">
               <div class="form-group">
                 <label>每日生图上限（张）</label>
-                <input type="number" id="set-draw-daily-limit" min="1" max="1000" placeholder="50">
-                <small class="muted">每天全群合计最多生成多少张。到上限后提示「今日已达上限」。</small>
+                <input type="number" min="1" max="1000" data-setting="draw_daily_limit">
               </div>
               <div class="form-group">
-                <label>生图引擎</label>
-                <select id="set-draw-engine">
-                  <option value="auto">智能双引擎（全年龄走 Gemini 3.1+官方参考图，NSFW/拒出自动切 Anima）</option>
-                  <option value="gemini">仅 Gemini 3.1 Flash Image（高还原参考图模式）</option>
-                  <option value="latent">Latent（Anima-2.9B-turbo · 无审查 · 无频率限制）</option>
-                  <option value="pollinations">Pollinations（免费 · 45 秒限流 · 有水印）</option>
-                </select>
-                <small class="muted">latent 需要有效的 API Key（见下）。</small>
+                <label>8899 NSFW 图站访问密码（留空保持原值）</label>
+                <input type="password" data-setting="nsfw_site_password" placeholder="留空沿用现密码">
               </div>
             </div>
-            <div class="form-group">
-              <label>Latent API Key</label>
-              <input type="password" id="set-latent-draw-key" placeholder="lat_sk_...（留空则保持原值）">
-              <small class="muted">latent.moe 的密钥。更换后立即生效，无需重启。</small>
+            <div class="grid-3">
+              <div class="form-group">
+                <label>Gemini 图片模型名</label>
+                <input type="text" data-setting="gemini_draw_model" placeholder="agy-gemini-3.1-flash-image">
+                <small>站里上新 Gemini 图片模型后改这里立刻生效。</small>
+              </div>
+              <div class="form-group">
+                <label>Gemini 图片独立地址（留空随主 LLM）</label>
+                <input type="text" data-setting="gemini_draw_base" placeholder="留空复用 llm_api_base">
+              </div>
+              <div class="form-group">
+                <label>Gemini 图片独立 Key（留空随主 LLM）</label>
+                <input type="password" data-setting="gemini_draw_key" placeholder="留空复用 llm_api_key">
+              </div>
             </div>
-            <div class="form-group">
-              <label>Latent 接口地址</label>
-              <input type="text" id="set-latent-draw-base" placeholder="https://latent.moe/api/novelai">
-              <small class="muted">默认值即可，除非你换了别的 NovelAI 代理。</small>
+            <div class="grid-2">
+              <div class="form-group">
+                <label>Latent (Anima) 接口地址</label>
+                <input type="text" data-setting="latent_draw_base" placeholder="https://latent.moe/api/novelai">
+              </div>
+              <div class="form-group">
+                <label>Latent API Key（留空保持原值）</label>
+                <input type="password" data-setting="latent_draw_key" placeholder="lat_sk_...">
+              </div>
             </div>
           </div>
         </details>
 
-
-        <!-- 跑团 API -->
+        <!-- 视觉识图 -->
         <details class="set-sec">
           <summary>
-            <span class="set-sec-icon">🎲</span>
-            <span class="set-sec-title">跑团 API（匕首心 KP）
-              <div class="set-sec-desc">守密人克洛琳德专用大模型：独立地址 / 密钥 / 模型 / 温度 / 在线调试</div>
+            <span class="set-ico">👁️</span>
+            <span class="set-title">视觉图片识别
+              <div class="set-desc">群聊 / 私聊 @机器人 带图时的画面理解</div>
             </span>
-            <span class="set-sec-toggle">▼</span>
+            <span class="set-arrow">▼</span>
           </summary>
-          <div class="set-sec-body">
-            <p class="muted" id="trpg-config-status" style="margin-bottom:12px">加载配置状态…</p>
-            <div class="set-grid">
-              <div class="form-group">
-                <label>跑团 API 地址</label>
-                <input type="text" id="set-trpg-api-base" placeholder="已配置（出于安全考虑不显示，留空保存则保持原值）">
-                <small class="muted">跑团（匕首心）独立接口。任一字段留空则跟随主 LLM 配置，全部留空则走主 API 自动降级。</small>
-              </div>
-              <div class="form-group">
-                <label>跑团模型</label>
-                <input type="text" id="set-trpg-model" placeholder="已配置（出于安全考虑不显示，留空保存则保持原值）">
-              </div>
-            </div>
+          <div class="set-body">
             <div class="form-group">
-              <label>跑团 API Key</label>
-              <input type="password" id="set-trpg-api-key" placeholder="sk-...（留空沿用已配置的 Key）">
+              <label class="toggle-label"><input type="checkbox" data-setting="vision_enabled"><span>启用图片识别</span></label>
             </div>
-            <div class="form-group">
-              <label>跑团温度 (<span id="trpg-temp-val">0.8</span>)</label>
-              <input type="range" id="set-trpg-temperature" min="0" max="2" step="0.1" value="0.8">
-              <small class="muted">守密人叙事的随机性：偏低更稳定，偏高更有戏剧性。</small>
-            </div>
-            <div class="trpg-debug-box">
-              <label>调试：向跑团 API 发一条探测消息</label>
-              <div class="trpg-debug-row">
-                <input type="text" id="trpg-test-msg" value="我检查了一下四周，想搞清楚这个房间发生过什么。">
-                <button class="btn-primary" onclick="testTrpg()">🧪 发送测试</button>
-              </div>
-              <div id="trpg-test-result" class="trpg-test-result muted">尚未测试。将使用当前保存的跑团配置（含守密人 KP 系统提示词）调用一次，返回原始回复与耗时。</div>
+            <div class="grid-3">
+              <div class="form-group"><label>视觉 API 地址</label><input type="text" data-setting="vision_api_base"></div>
+              <div class="form-group"><label>视觉模型</label><input type="text" data-setting="vision_model"></div>
+              <div class="form-group"><label>独立 Key（留空复用主 Key）</label><input type="password" data-setting="vision_custom_key"></div>
             </div>
           </div>
         </details>
@@ -397,430 +540,394 @@
         <!-- 群聊主动发言 -->
         <details class="set-sec">
           <summary>
-            <span class="set-sec-icon">📣</span>
-            <span class="set-sec-title">群聊主动发言
-              <div class="set-sec-desc">冷却 / 概率 / 活跃阈值 / 群范围控制</div>
+            <span class="set-ico">📣</span>
+            <span class="set-title">群聊主动发言
+              <div class="set-desc">冷却 / 概率 / 活跃阈值 / 夜间免打扰 / 群黑白名单</div>
             </span>
-            <span class="set-sec-toggle">▼</span>
+            <span class="set-arrow">▼</span>
           </summary>
-          <div class="set-sec-body">
-            <div class="form-group">
-              <label class="toggle-label">
-                <input type="checkbox" id="set-active-chat-enabled" checked>
-                <span>启用群聊主动发言（自动回复）</span>
-              </label>
-              <small class="muted">关闭后机器人不会再在群里主动搭话，但私聊与指令回复不受影响。</small>
+          <div class="set-body">
+            <div class="inline-row" style="gap:22px;margin-bottom:14px">
+              <label class="toggle-label"><input type="checkbox" data-setting="active_chat_enabled"><span>启用群聊主动发言</span></label>
+              <label class="toggle-label"><input type="checkbox" data-setting="active_chat_dry_run"><span>演练模式（只记日志不发消息）</span></label>
             </div>
-            <div class="set-grid">
-              <div class="form-group">
-                <label>最小冷却（分钟）</label>
-                <input type="number" id="set-ac-min-cooldown" min="1" max="1440" value="30">
-              </div>
-              <div class="form-group">
-                <label>最大冷却（分钟）</label>
-                <input type="number" id="set-ac-max-cooldown" min="1" max="1440" value="90">
-                <small class="muted">距上次主动发言超过最小冷却后才可能搭话，窗口内按下方概率触发。</small>
-              </div>
+            <div class="grid-4">
+              <div class="form-group"><label>最小冷却（分）</label><input type="number" data-setting="active_chat_min_cooldown_min"></div>
+              <div class="form-group"><label>最大冷却（分）</label><input type="number" data-setting="active_chat_max_cooldown_min"></div>
+              <div class="form-group"><label>触发概率（0~1）</label><input type="number" step="0.05" min="0" max="1" data-setting="active_chat_prob"></div>
+              <div class="form-group"><label>随机插话概率（0~1）</label><input type="number" step="0.01" min="0" max="1" data-setting="active_chat_reply_chance"></div>
             </div>
-            <div class="form-group">
-              <label>主动发言概率 (<span id="ac-prob-val">50</span>%)</label>
-              <input type="range" id="set-ac-prob" min="0" max="100" step="5" value="50">
-              <small class="muted">每 5-10 分钟检查一次，冷却窗口内按此概率决定是否真的发言。</small>
+            <div class="grid-4">
+              <div class="form-group"><label>活跃消息阈值</label><input type="number" data-setting="active_chat_join_threshold"></div>
+              <div class="form-group"><label>每日发言上限</label><input type="number" data-setting="active_chat_daily_cap"></div>
+              <div class="form-group"><label>静默开始时间</label><input type="text" data-setting="active_chat_quiet_start" placeholder="23:30"></div>
+              <div class="form-group"><label>静默结束时间</label><input type="text" data-setting="active_chat_quiet_end" placeholder="08:00"></div>
             </div>
-            <div class="set-grid wide">
-              <div class="form-group">
-                <label>活跃阈值（条）</label>
-                <input type="number" id="set-ac-threshold" min="1" max="100" value="20">
-                <small class="muted">最近 100 条消息里某位群友发言 ≥ 该条数才会考虑搭话。</small>
-              </div>
-              <div class="form-group">
-                <label>检查间隔（分钟）</label>
-                <input type="text" id="set-ac-check" value="5-10">
-                <small class="muted">格式：最小-最大，如 5-10。</small>
-              </div>
+            <div class="grid-3">
               <div class="form-group">
                 <label>群范围模式</label>
-                <select id="set-ac-mode">
+                <select data-setting="active_chat_group_mode">
                   <option value="off">所有群</option>
-                  <option value="white">仅以下群（白名单）</option>
-                  <option value="black">排除以下群（黑名单）</option>
+                  <option value="white">仅白名单群</option>
+                  <option value="black">排除黑名单群</option>
                 </select>
               </div>
-            </div>
-            <div class="form-group">
-              <label>群号列表</label>
-              <input type="text" id="set-ac-groups" placeholder="如 123456789,987654321">
-              <small class="muted">群号用英文逗号分隔，模式为「所有群」时此项不生效。</small>
+              <div class="form-group" style="grid-column:span 2">
+                <label>群号列表（英文逗号分隔）</label>
+                <input type="text" data-setting="active_chat_groups">
+              </div>
             </div>
           </div>
         </details>
 
-        <!-- 用户分析记忆 -->
+        <!-- 记忆分析 & 用户铁律 -->
         <details class="set-sec">
           <summary>
-            <span class="set-sec-icon">🧠</span>
-            <span class="set-sec-title">用户分析记忆
-              <div class="set-sec-desc">全局调用：记住用户并自然运用（仅存于机器人内心，不对外展示）</div>
+            <span class="set-ico">🧠</span>
+            <span class="set-title">群聊记忆与用户分析
+              <div class="set-desc">自动提取群聊纪要、用户画像与全局铁律</div>
             </span>
-            <span class="set-sec-toggle">▼</span>
+            <span class="set-arrow">▼</span>
           </summary>
-          <div class="set-sec-body">
+          <div class="set-body">
             <div class="form-group">
-              <label>启用群号（逗号分隔）</label>
-              <input type="text" id="set-analyze-groups" placeholder="如 1091762073,780532145">
-              <small class="muted">这些群里，用户与机器人互动越多，机器人对TA的了解就越深，并会在全局对话中自然运用这份记忆。分析内容仅存于机器人内心，不对外展示。</small>
+              <label class="toggle-label"><input type="checkbox" data-setting="memory_analyze_enabled"><span>启用群聊记忆分析</span></label>
+            </div>
+            <div class="grid-4">
+              <div class="form-group"><label>分析模型</label><input type="text" data-setting="memory_analyze_model"></div>
+              <div class="form-group"><label>触发消息阈值</label><input type="number" data-setting="memory_analyze_threshold"></div>
+              <div class="form-group"><label>单批最大消息</label><input type="number" data-setting="memory_max_new_msgs"></div>
+              <div class="form-group"><label>最小间隔（秒）</label><input type="number" data-setting="memory_min_interval_sec"></div>
+            </div>
+            <div class="grid-2">
+              <div class="form-group"><label>用户分析启用群号</label><input type="text" data-setting="analyze_groups" placeholder="逗号分隔"></div>
+              <div class="form-group"><label>记忆分析黑名单群</label><input type="text" data-setting="memory_analyze_blacklist" placeholder="逗号分隔"></div>
             </div>
             <div class="form-group">
               <label>用户铁律（称呼=QQ号:事实，每行一条）</label>
-              <textarea id="set-known-user-facts" rows="3" placeholder="例如：&#10;浮生=100000001:她是0，坚定不可动摇&#10;北枳=100000002:他是0，坚定不可动摇&#10;麦卡恩=100000003:他是1，坚定不可动摇"></textarea>
-              <small class="muted">登记的 QQ 号会在分析中被强制写入该铁律，并在全局对话中作为不可动摇的认知注入（先于普通分析）。</small>
+              <textarea rows="3" data-setting="known_user_facts"></textarea>
             </div>
           </div>
         </details>
 
-        <!-- 角色语音 -->
+        <!-- 视频解析 -->
         <details class="set-sec">
           <summary>
-            <span class="set-sec-icon">🎙️</span>
-            <span class="set-sec-title">角色语音
-              <div class="set-sec-desc">本地 GPT-SoVITS / Edge-TTS 语音回复</div>
+            <span class="set-ico">🎬</span>
+            <span class="set-title">视频与图文解析（B站 / 小红书 / LOFTER）
+              <div class="set-desc">支持 b23.tv / bili2233.cn / 小红书视频与图文 / LOFTER</div>
             </span>
-            <span class="set-sec-toggle">▼</span>
+            <span class="set-arrow">▼</span>
           </summary>
-          <div class="set-sec-body">
+          <div class="set-body">
             <div class="form-group">
-              <label>启用语音回复</label>
-              <input type="checkbox" id="set-voice-enabled">
-              <small class="muted">开启后角色会用语音回复（依赖本地 TTS 服务在线）。</small>
-            </div>
-            <div class="form-group">
-              <label>本地 TTS 地址</label>
-              <input type="text" id="set-voice-base" placeholder="http://127.0.0.1:17872">
-              <small class="muted">本地 tts_bridge 服务地址（经 frp 隧道映射到服务器的端口，默认 17872）。</small>
-            </div>
-            <div class="form-group">
-              <label>语音触发模式</label>
-              <select id="set-voice-mode">
-                <option value="reply">对方发语音时才语音回（推荐）</option>
-                <option value="always">每次回复都发语音</option>
-                <option value="off">关闭</option>
+              <label>解析群范围模式</label>
+              <select data-setting="video_dl_mode">
+                <option value="all">所有群</option>
+                <option value="whitelist">白名单模式（仅以下群解析）</option>
+                <option value="blacklist">黑名单模式（排除以下群）</option>
               </select>
-              <small class="muted">reply：群友发语音，角色才用语音回；always：每句话都语音回。</small>
             </div>
-            <div class="form-group">
-              <label>触发概率：<span id="voice-prob-val">50</span>%</label>
-              <input type="range" id="set-voice-prob" min="5" max="100" step="5" value="50">
-              <small class="muted">满足触发条件后，只有该概率真正发语音，其余用文字（防轰炸）。</small>
-            </div>
-            <div class="set-grid">
-              <div class="form-group">
-                <label>冷却时间（分钟）</label>
-                <input type="number" id="set-voice-cooldown" min="0" max="120" value="5">
-                <small class="muted">全局两次语音回复的最小间隔。</small>
-              </div>
-              <div class="form-group">
-                <label>最短回复字数</label>
-                <input type="number" id="set-voice-min-len" min="1" max="100" value="8">
-                <small class="muted">角色回复短于该字数时不发语音。</small>
-              </div>
-              <div class="form-group">
-                <label>保底对话数</label>
-                <input type="number" id="set-voice-guarantee" min="1" max="50" value="6">
-                <small class="muted">连续 N 次有效对话（≥最短字数）内必定触发一次语音。</small>
-              </div>
-              <div class="form-group">
-                <label>歪音色概率（%）</label>
-                <input type="number" id="set-voice-warp" min="0" max="100" value="50">
-                <small class="muted">语音触发后有一定概率歪成特殊梗音色（「博士」「闭嘴」「蕉授」「财富蕉师」）。0=不歪。</small>
-              </div>
+            <div class="grid-2">
+              <div class="form-group"><label>白名单群号（逗号分隔）</label><input type="text" data-setting="video_whitelist_groups"></div>
+              <div class="form-group"><label>黑名单群号（逗号分隔）</label><input type="text" data-setting="video_blacklist_groups"></div>
             </div>
           </div>
         </details>
 
-        <!-- 其他设置 -->
+        <!-- 群赞 & 语音 & 系统杂项 -->
         <details class="set-sec">
           <summary>
-            <span class="set-sec-icon">⚙️</span>
-            <span class="set-sec-title">其他设置
-              <div class="set-sec-desc">NapCat 容器 / 服从触发词 / 角色投稿审核群</div>
+            <span class="set-ico">⚙️</span>
+            <span class="set-title">群赞、角色语音与系统杂项
+              <div class="set-desc">名片点赞 / 本地 TTS 语音 / 协议端容器 / 投稿审核群</div>
             </span>
-            <span class="set-sec-toggle">▼</span>
+            <span class="set-arrow">▼</span>
           </summary>
-          <div class="set-sec-body">
-            <div class="set-grid">
-              <div class="form-group">
-                <label>NapCat 容器名</label>
-                <input type="text" id="set-napcat-container" placeholder="napcat">
-                <small class="muted">图片识别读取 NapCat 缓存时使用的 docker 容器名（本地部署留空或填 napcat）。</small>
-              </div>
-              <div class="form-group">
-                <label>服从触发词</label>
-                <input type="text" id="set-obey-keyword" placeholder="麦卡恩">
-                <small class="muted">私聊中出现该词时触发「绝对服从模式」提示词，留空则禁用该功能。</small>
-              </div>
+          <div class="set-body">
+            <h4 style="margin:2px 0 10px;color:var(--accent-2)">👍 名片点赞</h4>
+            <div class="inline-row" style="gap:20px;margin-bottom:12px">
+              <label class="toggle-label"><input type="checkbox" data-setting="like_enabled"><span>启用点赞</span></label>
+              <label class="toggle-label"><input type="checkbox" data-setting="like_reply_enabled"><span>点赞后文字回复</span></label>
             </div>
-            <div class="form-group">
-              <label>角色投稿审核群</label>
-              <input type="text" id="set-submit-audit-group" placeholder="如 123456789">
-              <small class="muted">任意群可用 /投稿 提交角色，投稿会汇总到该群审核；审核群内 /通过 &lt;编号&gt; 通过，/查看 &lt;编号&gt; 查看稿件内容。留空则投稿不转发。</small>
+            <div class="grid-3">
+              <div class="form-group"><label>每次赞数</label><input type="number" data-setting="like_times"></div>
+              <div class="form-group"><label>每日上限</label><input type="number" data-setting="like_daily_limit"></div>
+              <div class="form-group"><label>冷却秒数</label><input type="number" data-setting="like_cooldown_sec"></div>
             </div>
-            <div class="form-group">
-              <label>视频下载模式</label>
-              <select id="set-video-dl-mode" style="padding:8px 10px;border:1px solid #d0d7de;border-radius:8px;">
-                <option value="all">所有群都可下载</option>
-                <option value="blacklist">黑名单模式（除黑名单外都可下载）</option>
-                <option value="whitelist">白名单模式（仅白名单群可下载）</option>
-              </select>
-              <small class="muted">控制哪些群允许自动下载视频。</small>
+
+            <h4 style="margin:12px 0 10px;color:var(--accent-2)">🎙️ 角色语音（TTS）</h4>
+            <div class="inline-row" style="gap:20px;margin-bottom:12px">
+              <label class="toggle-label"><input type="checkbox" data-setting="voice_enabled"><span>启用语音回复</span></label>
+              <label class="toggle-label"><input type="checkbox" data-setting="voice_force"><span>强制模式</span></label>
             </div>
-            <div class="set-grid">
+            <div class="grid-4">
+              <div class="form-group"><label>TTS 地址</label><input type="text" data-setting="voice_base"></div>
               <div class="form-group">
-                <label>视频下载黑名单群</label>
-                <input type="text" id="set-video-blacklist" placeholder="如 123456789,987654321（逗号分隔）">
-                <small class="muted">黑名单模式下，这些群不下载视频。</small>
+                <label>触发模式</label>
+                <select data-setting="voice_mode">
+                  <option value="reply">对方发语音才回</option>
+                  <option value="always">每次回复都发</option>
+                  <option value="off">关闭</option>
+                </select>
               </div>
-              <div class="form-group">
-                <label>视频下载白名单群</label>
-                <input type="text" id="set-video-whitelist" placeholder="如 123456789,987654321（逗号分隔）">
-                <small class="muted">白名单模式下，只有这些群可下载视频。</small>
-              </div>
+              <div class="form-group"><label>触发概率（0~1）</label><input type="number" step="0.05" min="0" max="1" data-setting="voice_prob"></div>
+              <div class="form-group"><label>冷却分钟</label><input type="number" data-setting="voice_cooldown_min"></div>
+            </div>
+
+            <h4 style="margin:12px 0 10px;color:var(--accent-2)">🔧 协议端与杂项</h4>
+            <div class="grid-3">
+              <div class="form-group"><label>协议端容器名</label><input type="text" data-setting="napcat_container" placeholder="snowluma"></div>
+              <div class="form-group"><label>OneBot HTTP 端口</label><input type="text" data-setting="napcat_http_port" placeholder="3000"></div>
+              <div class="form-group"><label>OneBot HTTP Token</label><input type="password" data-setting="napcat_http_token"></div>
+            </div>
+            <div class="grid-2">
+              <div class="form-group"><label>角色投稿审核群</label><input type="text" data-setting="submit_audit_group"></div>
+              <div class="form-group"><label>私聊服从触发词（留空禁用）</label><input type="text" data-setting="obey_keyword"></div>
             </div>
           </div>
         </details>
+      </div>
 
-        <div class="settings-savebar">
-          <button class="btn-primary" onclick="saveSettings()">💾 保存设置</button>
-          <span id="settings-saved" class="success-text hidden">已保存</span>
-          <span class="muted">改动对所有配置统一生效</span>
-        </div>
+      <div class="save-bar">
+        <button class="btn-primary" onclick="saveSettings()">💾 保存全部设置</button>
+        <span class="muted">所有密钥字段留空时不会覆盖原值</span>
       </div>
     </section>
 
-    <!-- 对话记录 -->
+    <!-- ═══ 6. 对话记录 ═══ -->
     <section id="tab-conversations" class="tab-pane">
-      <div class="pane-header"><h2>对话记录</h2></div>
-      <div class="page-head"><p>查看最近的角色扮演对话内容。</p></div>
+      <div class="pane-header">
+        <div>
+          <h2>对话记录</h2>
+          <p class="pane-sub">按会话查看角色扮演历史，支持按会话清理上下文</p>
+        </div>
+        <div class="pane-actions">
+          <button class="btn-ghost" onclick="loadConversations()">🔄 刷新</button>
+        </div>
+      </div>
+
+      <div class="search-bar">
+        <select id="conv-session-filter" style="width:auto;min-width:220px" onchange="loadConversations()">
+          <option value="">全部会话</option>
+        </select>
+        <input type="text" id="conv-search" placeholder="过滤消息正文或发送者…" oninput="renderConversations()">
+        <button class="btn-danger btn-sm" id="btn-clear-conv" onclick="clearFilteredConv()" disabled>🗑 清空该会话历史</button>
+      </div>
+
       <div id="conv-list" class="conv-list"></div>
     </section>
 
-    <!-- 数据源中心 -->
+    <!-- ═══ 7. 数据源中心 ═══ -->
     <section id="tab-franchise" class="tab-pane">
       <div class="pane-header">
-        <h2>数据源中心</h2>
+        <div>
+          <h2>官方数据源中心</h2>
+          <p class="pane-sub">从原神 / 星穹铁道 / 绝区零官方 API 采集设定与语音，蒸馏生成官方人设</p>
+        </div>
         <div class="pane-actions">
           <button class="btn-ghost" onclick="loadFranchiseStatus()">🔄 刷新状态</button>
         </div>
       </div>
-      <div class="page-head">
-        <p>自动采集游戏官方设定（角色故事 + 语音台词）→ 蒸馏成人设 → 入库。仅收录官方数据，不掺二创。</p>
+
+      <div id="franchise-status" class="f-cards"></div>
+
+      <div class="panel">
+        <div class="panel-head"><h3>📊 角色来源统计</h3></div>
+        <div id="franchise-counts" class="inline-row"><span class="muted">加载中…</span></div>
       </div>
 
-      <div class="franchise-cards" id="franchise-status"></div>
-
-      <div class="fblock">
-        <div class="fblock-head"><h3>📊 角色统计</h3></div>
-        <div class="verify-counts" id="franchise-counts"><span class="muted">加载中…</span></div>
-      </div>
-
-      <div class="fblock">
-        <div class="fblock-head"><h3>📦 官方导入管理</h3></div>
-        <div class="franchise-sync-row">
-          <button class="btn-ghost" onclick="runImportLibrary()">将官方导入卡纳入管线管理</button>
-          <span id="import-msg" class="muted"></span>
-        </div>
-      </div>
-
-      <div class="fblock franchise-verify-box">
-        <div class="fblock-head">
-          <h3>🛡 官网核验（官方正版检测）</h3>
-          <button class="btn-ghost" onclick="runFranchiseVerify()">重新核验</button>
-        </div>
-        <div id="franchise-verify-result" class="muted">选择上方数据源后点击「重新核验」，用米哈游官网数据交叉检查所有已蒸馏角色</div>
-      </div>
-
-      <div class="fblock">
-        <div class="fblock-head"><h3>📥 手动同步角色</h3></div>
-        <div class="franchise-sync-row">
-          <select id="franchise-select"></select>
-          <input type="text" id="franchise-name" placeholder="输入角色名，如：温迪 / 卡芙卡 / 妮可" oninput="searchFranchiseChars(this.value)">
+      <div class="panel">
+        <div class="panel-head"><h3>📥 手动同步官方角色</h3></div>
+        <div class="inline-row">
+          <select id="franchise-select" style="width:auto;min-width:140px"></select>
+          <input type="text" id="franchise-name" style="flex:1;min-width:200px" placeholder="输入官方角色名，如：芙宁娜 / 知更鸟 / 休琪" oninput="searchFranchiseChars(this.value)">
           <button class="btn-primary" onclick="triggerFranchiseSync(false)">同步入库</button>
-          <button class="btn-ghost" onclick="triggerFranchiseSync(true)">先生成草稿</button>
+          <button class="btn-ghost" onclick="triggerFranchiseSync(true)">生成草稿</button>
         </div>
-        <div id="franchise-char-list" class="franchise-char-list"></div>
-        <p id="franchise-msg" class="muted"></p>
+        <div id="franchise-char-list" style="margin-top:8px;max-height:220px;overflow:auto"></div>
+        <p id="franchise-msg" class="muted" style="margin-top:8px"></p>
       </div>
 
-      <div class="fblock">
-        <div class="fblock-head"><h3>🗒 同步记录</h3></div>
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-head">
+            <h3>🛡 官网正版核验</h3>
+            <button class="btn-ghost btn-sm" onclick="runFranchiseVerify()">重新核验</button>
+          </div>
+          <div id="franchise-verify-result" class="muted">选择上方数据源后点击「重新核验」</div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h3>📦 存量官方卡纳管</h3></div>
+          <div class="inline-row">
+            <button class="btn-ghost btn-sm" onclick="runImportLibrary()">将已有官方卡纳入管线</button>
+            <span id="import-msg" class="muted"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h3>🗒 最近同步记录</h3></div>
         <div id="franchise-log-list"></div>
       </div>
     </section>
 
-    <!-- 跑团记录 -->
-    <section id="tab-trpg" class="tab-pane">
-      <div class="pane-header">
-        <h2>跑团记录</h2>
-        <div class="pane-actions">
-          <button class="btn-ghost" onclick="loadTrpgSessions()">🔄 刷新</button>
-        </div>
-      </div>
-      <div class="page-head">
-        <p>每局跑团的完整流水：达成结局（/跑团 结局）后自动结束、归档日志、发放称号，下一局从白板开始。此处可查看详情，并对结局 / 总结 / 称号进行填表补录与修正。</p>
-      </div>
-      <div id="trpg-session-list" class="trpg-session-list">
-        <span class="muted">加载中…</span>
-      </div>
-      <div id="trpg-session-detail" class="trpg-session-detail hidden"></div>
-    </section>
   </main>
 </div>
 
-<!-- ── 编辑弹窗 ─────────────────────────────── -->
+<!-- ═══ 弹窗：新建/编辑角色 ═══ -->
 <div id="edit-modal" class="overlay hidden">
   <div class="modal-card">
     <div class="modal-header">
       <h3 id="modal-title">新建角色</h3>
-      <button class="btn-close" onclick="closeEditModal()">&times;</button>
+      <button class="btn-close" onclick="closeModal('edit-modal')">&times;</button>
     </div>
     <div class="modal-body">
       <input type="hidden" id="edit-id">
       <div class="form-row">
-        <div class="form-group">
-          <label>角色名称 <span class="req">*</span></label>
-          <input type="text" id="edit-name" placeholder="例如：猫娘小白">
-        </div>
-        <div class="form-group">
-          <label>昵称</label>
-          <input type="text" id="edit-nickname" placeholder="角色自称或爱称">
-        </div>
+        <div class="form-group"><label>角色名称 <span class="req">*</span></label><input type="text" id="edit-name"></div>
+        <div class="form-group"><label>别名 / 昵称（逗号分隔，支持 /切换）</label><input type="text" id="edit-nickname"></div>
       </div>
       <div class="form-row">
-        <div class="form-group">
-          <label>头像</label>
-          <input type="text" id="edit-avatar" placeholder="emoji 或图片 URL">
-        </div>
-        <div class="form-group">
-          <label>模型覆盖</label>
-          <input type="text" id="edit-model" placeholder="留空使用默认模型">
-        </div>
+        <div class="form-group"><label>所属库</label><select id="edit-library"></select></div>
+        <div class="form-group"><label>模型覆盖（留空用全局默认）</label><input type="text" id="edit-model"></div>
       </div>
-      <div class="form-group">
-        <label>简介</label>
-        <input type="text" id="edit-description" placeholder="一句话描述角色">
+      <div class="form-row">
+        <div class="form-group"><label>头像（emoji 或 URL）</label><input type="text" id="edit-avatar"></div>
+        <div class="form-group"><label>语音音色</label><select id="edit-voice-character"></select></div>
       </div>
+      <div class="form-group"><label>一句话简介</label><input type="text" id="edit-description"></div>
       <div class="form-group">
-        <label>系统提示词（人设）</label>
-        <textarea id="edit-system-prompt" rows="8" placeholder="在这里填写角色的完整人设…&#10;&#10;例如：&#10;你是猫娘小白，性格活泼可爱，说话时会在句尾加「喵~」。&#10;你喜欢被主人夸奖，偶尔会撒娇。&#10;你的知识范围是日常生活，不懂复杂学术话题。"></textarea>
+        <label>系统提示词（人设） <span id="edit-prompt-len" class="badge">0 字</span></label>
+        <textarea id="edit-system-prompt" rows="9" oninput="document.getElementById('edit-prompt-len').textContent=this.value.length+' 字'"></textarea>
       </div>
       <div class="form-group">
         <label>世界观 / 背景设定</label>
-        <textarea id="edit-world-setting" rows="5" placeholder="角色的世界观、背景设定、Lore 等（独立于人设，导入角色卡时自动分离）…&#10;&#10;例如：&#10;这是一个剑与魔法的异世界，人类与精灵、兽人共存。&#10;魔法由「魔力核心」驱动，只有少数人能够使用。"></textarea>
-        <small class="muted">独立于角色人设，不影响角色性格。导入角色卡时会自动识别并分离。</small>
+        <textarea id="edit-world-setting" rows="4"></textarea>
       </div>
       <div class="form-group">
-        <label>开场白</label>
-        <textarea id="edit-greeting" rows="3" placeholder="切换到该角色时自动发送的消息，例如：&#10;主人好呀！小白今天也很想你的喵~"></textarea>
-      </div>
-      <div class="form-group">
-        <label>所属库</label>
-        <select id="edit-library"></select>
-      </div>
-      <div class="form-group">
-        <label>语音音色</label>
-        <select id="edit-voice-character"></select>
-        <small class="muted">选择原神/崩铁角色音色（410 个）；留空「自动」则按角色名匹配，匹配不到用微软兜底音。</small>
+        <label>切换开场白</label>
+        <textarea id="edit-greeting" rows="2"></textarea>
       </div>
       <div class="form-row">
         <div class="form-group">
           <label>温度 (<span id="edit-temp-val">0.8</span>)</label>
-          <input type="range" id="edit-temperature" min="0" max="2" step="0.1" value="0.8">
+          <input type="range" id="edit-temperature" min="0" max="2" step="0.05" value="0.8" oninput="document.getElementById('edit-temp-val').textContent=this.value">
         </div>
         <div class="form-group">
           <label>状态</label>
-          <select id="edit-is-active">
-            <option value="1">启用</option>
-            <option value="0">禁用</option>
-          </select>
+          <select id="edit-is-active"><option value="1">启用</option><option value="0">禁用</option></select>
         </div>
       </div>
     </div>
     <div class="modal-footer">
-      <button class="btn-ghost" onclick="closeEditModal()">取消</button>
+      <button class="btn-ghost" onclick="closeModal('edit-modal')">取消</button>
       <button class="btn-primary" onclick="savePersona()">保存角色</button>
     </div>
   </div>
 </div>
 
-<!-- ── 世界观查看弹窗 ────────────────────────── -->
-<div id="world-modal" class="overlay hidden">
-  <div class="modal-card">
+<!-- ═══ 弹窗：编辑视觉立绘档案 ═══ -->
+<div id="vis-modal" class="overlay hidden">
+  <div class="modal-card" style="max-width:580px">
     <div class="modal-header">
-      <h3 id="world-modal-title">世界观</h3>
-      <button class="btn-close" onclick="closeWorldModal()">&times;</button>
+      <h3 id="vis-modal-title">编辑视觉立绘档案</h3>
+      <button class="btn-close" onclick="closeModal('vis-modal')">&times;</button>
     </div>
     <div class="modal-body">
-      <pre id="world-modal-content" class="world-view"></pre>
+      <input type="hidden" id="vis-edit-name">
+      <div class="form-row">
+        <div class="form-group"><label>权威 Danbooru Tag</label><input type="text" id="vis-edit-tag" placeholder="furina (genshin impact)"></div>
+        <div class="form-group">
+          <label>性别</label>
+          <select id="vis-edit-gender">
+            <option value="female">female（女性）</option>
+            <option value="male">male（男性）</option>
+            <option value="unknown">unknown（未知）</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-group">
+        <label>官方立绘参考图 URL（供 Gemini 3.1 参考图生图）</label>
+        <input type="text" id="vis-edit-url" placeholder="https://...">
+        <small>保存后会自动清除旧参考图缓存，下次出图立刻拉取新立绘。</small>
+      </div>
+      <div class="form-group">
+        <label>外貌与服装特征描述</label>
+        <textarea id="vis-edit-desc" rows="5"></textarea>
+      </div>
     </div>
     <div class="modal-footer">
-      <button class="btn-ghost" onclick="closeWorldModal()">关闭</button>
+      <button class="btn-ghost" onclick="closeModal('vis-modal')">取消</button>
+      <button class="btn-primary" onclick="saveVisual()">保存视觉档案</button>
     </div>
   </div>
 </div>
 
-<!-- ── 角色库管理弹窗 ────────────────────────── -->
-<div id="library-modal" class="overlay hidden">
+<!-- ═══ 弹窗：世界观查看 ═══ -->
+<div id="world-modal" class="overlay hidden">
   <div class="modal-card">
     <div class="modal-header">
+      <h3 id="world-modal-title">世界观</h3>
+      <button class="btn-close" onclick="closeModal('world-modal')">&times;</button>
+    </div>
+    <div class="modal-body"><pre id="world-modal-content" class="world-view"></pre></div>
+    <div class="modal-footer"><button class="btn-ghost" onclick="closeModal('world-modal')">关闭</button></div>
+  </div>
+</div>
+
+<!-- ═══ 弹窗：角色库管理 ═══ -->
+<div id="library-modal" class="overlay hidden">
+  <div class="modal-card" style="max-width:520px">
+    <div class="modal-header">
       <h3>角色库管理</h3>
-      <button class="btn-close" onclick="closeLibraryModal()">&times;</button>
+      <button class="btn-close" onclick="closeModal('library-modal')">&times;</button>
     </div>
     <div class="modal-body">
       <div class="form-group">
-        <label>新库名</label>
-        <div class="lib-add-row">
-          <input type="text" id="new-library-name" placeholder="如：原神·蒙德 / 邦多利">
+        <label>新建角色库（支持二级路径：如 原神·至冬）</label>
+        <div class="inline-row">
+          <input type="text" id="new-library-name" style="flex:1" placeholder="输入新库名">
           <button class="btn-primary" onclick="addLibrary()">添加</button>
         </div>
       </div>
       <div id="library-manage-list"></div>
     </div>
-    <div class="modal-footer">
-      <button class="btn-ghost" onclick="closeLibraryModal()">关闭</button>
-    </div>
+    <div class="modal-footer"><button class="btn-ghost" onclick="closeModal('library-modal')">关闭</button></div>
   </div>
 </div>
 
-<!-- ── 导入角色卡弹窗 ────────────────────────── -->
+<!-- ═══ 弹窗：导入 SillyTavern 角色卡 ═══ -->
 <div id="import-modal" class="overlay hidden">
   <div class="modal-card">
     <div class="modal-header">
       <h3>导入 SillyTavern 角色卡</h3>
-      <button class="btn-close" onclick="closeImportModal()">&times;</button>
+      <button class="btn-close" onclick="closeModal('import-modal')">&times;</button>
     </div>
     <div class="modal-body">
-      <p class="muted" style="margin-bottom:12px">支持 v1/v2/v3 格式：粘贴 JSON、上传 .json 文件，或直接选 SillyTavern 的 PNG 角色卡</p>
+      <p class="muted" style="margin-bottom:12px">支持 v1/v2/v3 JSON 粘贴、上传 .json，或直接选择 SillyTavern PNG 角色卡自动导入。</p>
       <div class="form-group">
-        <label>JSON 角色卡内容</label>
-        <textarea id="import-card-json" rows="12" placeholder='粘贴角色卡 JSON 内容...&#10;&#10;示例：&#10;{&#10;  "spec": "chara_card_v2",&#10;  "spec_version": "2.0",&#10;  "data": {&#10;    "name": "角色名",&#10;    "description": "...",&#10;    ...&#10;  }&#10;}'></textarea>
-      </div>
-      <div class="form-group">
-        <label>或上传文件（.json / .png）</label>
-        <input type="file" id="import-card-file" accept=".json,.png,application/json,image/png" onchange="handleCardFile(this)">
-        <small class="muted">PNG 角色卡选中后直接导入，无需再点按钮。</small>
-      </div>
-      <div class="form-group">
-        <label>导入到库</label>
+        <label>导入到角色库</label>
         <select id="import-library"></select>
+      </div>
+      <div class="form-group">
+        <label>上传 .json / .png 文件</label>
+        <input type="file" id="import-card-file" accept=".json,.png,application/json,image/png" onchange="handleCardFile(this)">
+      </div>
+      <div class="form-group">
+        <label>或粘贴 JSON 角色卡内容</label>
+        <textarea id="import-card-json" rows="10" placeholder='{"spec":"chara_card_v2","data":{...}}'></textarea>
       </div>
       <p id="import-error" class="error-text hidden"></p>
     </div>
     <div class="modal-footer">
-      <button class="btn-ghost" onclick="closeImportModal()">取消</button>
+      <button class="btn-ghost" onclick="closeModal('import-modal')">取消</button>
       <button class="btn-primary" onclick="importCard()">导入角色</button>
     </div>
   </div>
 </div>
 
-<script src="/static/app.js?v=10"></script>
+<div id="toast-box"></div>
+<script src="/static/app.js?v=20261209"></script>
 </body>
 </html>
