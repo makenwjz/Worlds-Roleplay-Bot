@@ -107,9 +107,7 @@ class LibraryRenameIn(BaseModel):
 
 
 class SettingsIn(BaseModel):
-    """支持全量系统配置的更新请求（兼容 pydantic v1/v2 额外字段）。"""
-    class Config:
-        extra = "allow"
+    """支持全量系统配置的更新请求。"""
     model_config = {"extra": "allow"}
 
 
