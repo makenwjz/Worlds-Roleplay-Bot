@@ -919,6 +919,7 @@ async def _send_emoji(sender, keyword: str) -> bool:
         return False
 
 
+_LAST_REPLY_USER: dict[str, tuple[str, float]] = {}
 _FOLLOWUP_STREAK: dict[str, int] = {}
 _FOLLOWUP_CUE_RE = re.compile(
     r"(吗|呢|什么|啥|怎么|为啥|为什么|真的|假的|推荐|觉得|行吧|好吧|笑死|哈哈|确实|"
@@ -938,7 +939,7 @@ async def _should_handle_chat(event: MessageEvent) -> bool:
         return True
 
     uid = str(event.user_id)
-    prev = _LAST_REPLY_USER.get(sid)
+    prev = globals().get("_LAST_REPLY_USER", {}).get(sid)
     if not prev:
         return False
     prev_uid, prev_ts = prev
